@@ -12,6 +12,7 @@ import io
 import re
 import sys
 import os
+import shutil
 import time
 import unicodedata
 import logging
@@ -502,6 +503,7 @@ def process_image(file_path: str, engines: str = "all", client_data: Optional[di
             output["docling"]["tables"] = ppstruct_tables
             logger.info("PPStructure image fallback: %d table(s) recovered", len(ppstruct_tables))
 
+    output["_wald_image"] = file_path
     output["processing_time_s"] = round(time.time() - t0, 2)
 
     # 常総生協 column extraction — triggered by client config or auto-detected from text
@@ -519,6 +521,8 @@ def process_image(file_path: str, engines: str = "all", client_data: Optional[di
             output.setdefault("custom_sheets", []).insert(0, national_sheet)
 
     _attach_wald_delica_sheet(output, client_data)
+    _attach_haibukiya_sheet(output, client_data)
+    output.pop("_wald_image", None)
 
     return output
 
@@ -649,6 +653,11 @@ def process_pdf(file_path: str, engines: str = "all", client_data: Optional[dict
             if use_deepseek:
                 output["deepseek"] = {"error": msg, "text": "", "markdown": ""}
 
+        if len(page_images) == 1:
+            kept = Path(tempfile.gettempdir()) / f"wald_{Path(page_images[0]).name}"
+            shutil.copyfile(page_images[0], kept)
+            output["_wald_image"] = str(kept)
+
     # --- Fusion ---
     candidate_texts = {
         "DeepSeek-OCR": output["deepseek"].get("markdown") or output["deepseek"].get("text", ""),
@@ -678,6 +687,13 @@ def process_pdf(file_path: str, engines: str = "all", client_data: Optional[dict
             output.setdefault("custom_sheets", []).insert(0, national_sheet)
 
     _attach_wald_delica_sheet(output, client_data)
+    _attach_haibukiya_sheet(output, client_data)
+    kept_image = output.pop("_wald_image", None)
+    if kept_image and os.path.basename(str(kept_image)).startswith("wald_"):
+        try:
+            os.remove(kept_image)
+        except OSError:
+            pass
 
     return output
 
@@ -1162,7 +1178,178 @@ def _wald_is_qty(text: str) -> bool:
 
 
 def _wald_is_unit(text: str) -> bool:
-    return _wald_compact(text).lower() in _WALD_UNITS
+    compact = _wald_normalize_token(text).lower()
+    return compact in _WALD_UNITS
+
+
+def _wald_normalize_token(text: str) -> str:
+    """Fix a few unambiguous OCR confusions on this order form."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    raw = raw.replace("力リーノ", "カリーノ")
+    raw = raw.replace("カタロ一ニヤ", "カタローニャ").replace("カタロニヤ", "カタローニャ")
+    raw = raw.replace("デリカフ一ズ", "デリカフーズ")
+    raw = raw.replace("パツク", "パック")
+    raw = re.sub(r"1k[eE]", "1kg", raw)
+    raw = raw.replace("ステツキオ", "ステッキオ")
+    raw = re.sub(r"カタロ[ー一]\s*[一ー]\s*ニヤ", "カタローニャ", raw)
+    # 川崎DC is often read as I崎DC, ı崎DC, or II崎DC.
+    raw = re.sub(r"(?<!川)[^\s一-龯]{1,4}崎DC", "川崎DC", raw)
+    return raw
+
+
+def _wald_load_gray(image_path: str):
+    try:
+        return np.array(Image.open(image_path).convert("L"))
+    except Exception as exc:
+        logger.debug("Wald cell reread skipped: %s", exc)
+        return None
+
+
+def _wald_clear_grid(ink: np.ndarray) -> None:
+    """Remove long horizontal and vertical rules so blank cells stay blank."""
+    height, width = ink.shape
+    for yy in range(height):
+        run = 0
+        for xx in range(width + 1):
+            on = xx < width and ink[yy, xx]
+            if on:
+                run += 1
+            elif run:
+                if run > width * 0.45:
+                    ink[yy, xx - run:xx] = False
+                run = 0
+    for xx in range(width):
+        run = 0
+        for yy in range(height + 1):
+            on = yy < height and ink[yy, xx]
+            if on:
+                run += 1
+            elif run:
+                if run > height * 0.55:
+                    ink[yy - run:yy, xx] = False
+                run = 0
+
+
+def _wald_recognize_line(crop: np.ndarray) -> tuple:
+    """Recognize one tight text line. Returns (text, score)."""
+    if crop is None or crop.size == 0:
+        return "", 0.0
+    ocr = _get_paddle()
+    recognizer = getattr(ocr, "text_recognizer", None) if ocr is not None else None
+    if recognizer is None:
+        return "", 0.0
+    rgb = np.stack([crop, crop, crop], axis=-1)
+    try:
+        rec, _elapsed = recognizer([rgb])
+        text, score = rec[0]
+    except (Exception, SystemExit, TypeError, ValueError, IndexError) as exc:
+        logger.debug("Wald line reread failed: %s", exc)
+        return "", 0.0
+    return _wald_normalize_token(str(text or "")).strip(), float(score or 0)
+
+
+def _wald_read_text_cell(page, row_y: float, x0: float, x1: float, pitch: float, min_len: int = 1) -> str:
+    """Read handwriting in one cell. A blank cell returns an empty string."""
+    if page is None:
+        return ""
+    half = max(16.0, pitch * 0.2)
+    xa, xb = max(0, int(x0)), min(page.shape[1], int(x1))
+    ya, yb = max(0, int(row_y - half)), min(page.shape[0], int(row_y + half))
+    if xb - xa < 8 or yb - ya < 8:
+        return ""
+    cell = page[ya:yb, xa:xb]
+    ink = cell < 150
+    _wald_clear_grid(ink)
+    ys, xs = np.where(ink)
+    if len(xs) < 12:
+        return ""
+    top, bot = int(ys.min()), int(ys.max())
+    left, right = int(xs.min()), int(xs.max())
+    if bot - top < 6 or right - left < 4:
+        return ""
+    crop = cell[max(0, top - 2):bot + 3, max(0, left - 2):right + 3]
+    text, score = _wald_recognize_line(crop)
+    compact = _wald_compact(text)
+    if score < 0.5 or len(compact) < min_len:
+        return ""
+    if not re.search(r"[0-9A-Za-z一-龯ぁ-んァ-ン]", text):
+        return ""
+    return text
+
+
+def _wald_reread_qty(page, row_y: float, x0: float, x1: float, pitch: float) -> str:
+    """Read one quantity cell again.
+
+    Full-page OCR drops a digit that sits on a grid rule. The rule is removed,
+    then the remaining ink blob is recognized on its own.
+    """
+    if page is None:
+        return ""
+    half = max(18.0, pitch * 0.22)
+    xa, xb = max(0, int(x0)), min(page.shape[1], int(x1))
+    ya, yb = max(0, int(row_y - half)), min(page.shape[0], int(row_y + half))
+    if xb - xa < 8 or yb - ya < 8:
+        return ""
+    cell = page[ya:yb, xa:xb]
+    ink = cell < 150
+    _wald_clear_grid(ink)
+    height, width = ink.shape
+    seen = np.zeros_like(ink)
+    blobs = []
+    cy, cx = height / 2.0, width / 2.0
+    for yy in range(height):
+        for xx in range(width):
+            if not ink[yy, xx] or seen[yy, xx]:
+                continue
+            stack = [(yy, xx)]
+            seen[yy, xx] = True
+            pts = []
+            while stack:
+                y, x = stack.pop()
+                pts.append((y, x))
+                for ny in range(y - 1, y + 2):
+                    for nx in range(x - 1, x + 2):
+                        if 0 <= ny < height and 0 <= nx < width and ink[ny, nx] and not seen[ny, nx]:
+                            seen[ny, nx] = True
+                            stack.append((ny, nx))
+            ys = [p[0] for p in pts]
+            xs = [p[1] for p in pts]
+            top, bot = min(ys), max(ys)
+            left, right = min(xs), max(xs)
+            bh, bw = bot - top + 1, right - left + 1
+            if len(pts) < 12 or bh < 6 or bw < 4 or bw > width * 0.7 or bh > height * 0.85:
+                continue
+            mid_y = (top + bot) / 2.0
+            mid_x = (left + right) / 2.0
+            blobs.append((abs(mid_y - cy) + abs(mid_x - cx), mid_y, left, top, bot, right))
+    if not blobs:
+        return ""
+    # 50 is two separate digits. Keep every blob on the same line as the one nearest the cell center.
+    anchor_y = min(blobs)[1]
+    line = [b for b in blobs if abs(b[1] - anchor_y) <= max(6.0, (b[4] - b[3]) * 0.45)]
+    line.sort(key=lambda b: b[2])
+    ocr = _get_paddle()
+    recognizer = getattr(ocr, "text_recognizer", None) if ocr is not None else None
+    if recognizer is None:
+        return ""
+    parts = []
+    for _dist, _mid, left, top, bot, right in line:
+        crop = cell[max(0, top - 3):bot + 4, max(0, left - 3):right + 4]
+        if crop.size == 0:
+            return ""
+        rgb = np.stack([crop, crop, crop], axis=-1)
+        try:
+            rec, _elapsed = recognizer([rgb])
+            text, score = rec[0]
+        except (Exception, SystemExit, TypeError, ValueError, IndexError) as exc:
+            logger.debug("Wald quantity reread failed: %s", exc)
+            return ""
+        text = _wald_compact(text)
+        if score < 0.8 or not _wald_is_qty(text):
+            return ""
+        parts.append(text)
+    joined = "".join(parts)
+    return joined if _wald_is_qty(joined) else ""
 
 
 def _wald_group_rows(lines: list) -> list:
@@ -1204,6 +1391,230 @@ def _wald_group_rows(lines: list) -> list:
     return rows
 
 
+def _wald_items(lines: list) -> list:
+    items = []
+    for line in lines:
+        bbox = line.get("bbox") or []
+        text = str(line.get("text") or "").strip()
+        if not text or len(bbox) < 2:
+            continue
+        xs = [p[0] for p in bbox]
+        ys = [p[1] for p in bbox]
+        xl, xr = min(xs), max(xs)
+        yt, yb = min(ys), max(ys)
+        items.append({
+            "text": text,
+            "xl": xl,
+            "xr": xr,
+            "xc": (xl + xr) / 2.0,
+            "y": (yt + yb) / 2.0,
+            "h": max(1.0, yb - yt),
+        })
+    return items
+
+
+def _wald_date_anchors(items: list) -> list:
+    """Vertical M/D labels in the left column, top to bottom."""
+    found = []
+    for it in items:
+        label = _wald_date_label(it["text"])
+        if not label or not _WALD_DATE_RE.search(_wald_compact(it["text"])):
+            continue
+        if not _wald_is_date_only(it["text"]):
+            continue
+        found.append(it)
+    if len(found) < 4:
+        return []
+    found.sort(key=lambda it: it["y"])
+    xs = sorted(it["xc"] for it in found)
+    xmed = xs[len(xs) // 2]
+    column = [it for it in found if abs(it["xc"] - xmed) <= 40]
+    if len(column) < 4:
+        return []
+    # Keep a single run of dates that step downward with a similar gap.
+    column.sort(key=lambda it: it["y"])
+    return column
+
+
+def _extract_wald_by_date_column(lines: list, image_path: str = "") -> Optional[dict]:
+    """Build the grid from the printed date column when the header row was not read.
+
+    On this fax the words 商品名 / 数量 / 単位 / 備考 are often missed, and the
+    date sits in the middle of a merged cell rather than on the first product
+    line. Column edges come from the date, quantity, and unit boxes themselves.
+    """
+    items = _wald_items(lines)
+    dates = _wald_date_anchors(items)
+    if not dates:
+        return None
+
+    gaps = [dates[i + 1]["y"] - dates[i]["y"] for i in range(len(dates) - 1)]
+    gaps = [g for g in gaps if g > 8]
+    if not gaps:
+        return None
+    pitch = sorted(gaps)[len(gaps) // 2]
+    y0 = dates[0]["y"] - pitch * 0.35
+    # Stop before the footer 備考 block, which sits just under the last weekday.
+    y1 = dates[-1]["y"] + pitch * 0.55
+    date_right = max(it["xr"] for it in dates) + 12
+
+    grid = [it for it in items if y0 <= it["y"] <= y1]
+    units = [it for it in grid if _wald_is_unit(it["text"]) and it["xl"] > date_right + 80]
+    if len(units) < 2:
+        return None
+    unit_left = min(it["xl"] for it in units) - 6
+    note_left = max(it["xr"] for it in units) + 6
+
+    heights = sorted(it["h"] for it in grid)
+    tol = max(8.0, heights[len(heights) // 2] * 0.55)
+
+    def _role(it: dict) -> str:
+        if it["xr"] <= date_right or (it["xc"] < date_right and _wald_is_date_only(it["text"])):
+            return "date"
+        if it["xl"] >= note_left:
+            return "note"
+        # Handwritten 単位 often is not the printed word 箱/パック. Keep it in this column.
+        if unit_left - 8 <= it["xl"] and it["xr"] <= note_left + 8:
+            return "unit"
+        if _wald_is_qty(it["text"]) and date_right < it["xc"] < unit_left:
+            return "qty"
+        if date_right < it["xl"] < unit_left:
+            # A smudge in the quantity column (for example a misread 50) must
+            # not become a product name and steal the unit and note.
+            if not _JP_CHAR.search(it["text"]) and it["xc"] > unit_left - 90:
+                return "qty" if _wald_is_qty(it["text"]) else ""
+            return "name"
+        if it["xc"] >= unit_left:
+            return "note"
+        return ""
+
+    tagged = [(it, _role(it)) for it in grid]
+    tagged = [(it, role) for it, role in tagged if role]
+    tagged.sort(key=lambda pair: (pair[0]["y"], pair[0]["xc"]))
+    qty_boxes = [it for it, role in tagged if role == "qty" and _wald_is_qty(it["text"])]
+    if qty_boxes:
+        q_left = min(it["xl"] for it in qty_boxes) - 18
+        q_right = min(unit_left - 4, max(it["xr"] for it in qty_boxes) + 24)
+    else:
+        q_left = unit_left - 130
+        q_right = unit_left - 8
+
+    rows: list = []
+    cur: list = []
+    for pair in tagged:
+        if not cur or abs(pair[0]["y"] - cur[0][0]["y"]) <= tol:
+            cur.append(pair)
+        else:
+            rows.append(cur)
+            cur = [pair]
+    if cur:
+        rows.append(cur)
+
+    # A date label owns every product down to the next date, including a line
+    # that sits slightly above the printed M/D (the text is centered in the cell).
+    date_ys = [(it["y"], _wald_date_label(it["text"])) for it in dates]
+
+    def _date_for_y(y: float) -> str:
+        # The M/D is centered in the merged cell, so the first product of that
+        # day can sit a few pixels above the date text.
+        chosen = ""
+        for dy, label in date_ys:
+            if dy <= y + max(22.0, pitch * 0.28):
+                chosen = label
+        return chosen
+
+    def _join(parts: list) -> str:
+        ordered = [text for _xc, text in sorted(parts, key=lambda p: p[0])]
+        return re.sub(r"\s+", " ", " ".join(t for t in ordered if t)).strip()
+
+    parsed = []
+    for row in rows:
+        bucket = {"date": [], "name": [], "qty": [], "unit": [], "note": []}
+        ys = []
+        for it, role in row:
+            bucket[role].append((it["xc"], it["text"].strip()))
+            ys.append(it["y"])
+        y = sum(ys) / len(ys)
+        weekday = ""
+        for _xc, part in bucket["date"]:
+            found = _WALD_WDAY_RE.search(part)
+            if found:
+                weekday = found.group(0)
+        parsed.append({
+            "y": y,
+            "weekday": weekday,
+            "name": _join(bucket["name"]),
+            "qty": _join(bucket["qty"]),
+            "unit": _join(bucket["unit"]),
+            "note": _join(bucket["note"]),
+        })
+
+    page = _wald_load_gray(image_path) if image_path else None
+
+    sheet_rows = [_WALD_HEADERS]
+    seen_dates: dict = {}
+    pending = {"qty": "", "unit": "", "note": ""}
+
+    def _take(field: str, value: str) -> str:
+        extra = pending[field]
+        pending[field] = ""
+        if extra and value:
+            return f"{extra} {value}".strip()
+        return extra or value
+
+    for entry in parsed:
+        day = _date_for_y(entry["y"])
+        if entry["weekday"] and day and entry["weekday"] not in day:
+            seen_dates[day] = f"{day} {entry['weekday']}"
+        name = _wald_normalize_token(entry["name"])
+        if not name and not entry["qty"]:
+            # A printed 箱 with nothing in 商品名 or 数量 is not an order line.
+            # A handwritten 備考 read on the date line attaches to the next product.
+            if entry["y"] and (entry["qty"] or entry["unit"] or entry["note"]):
+                for field in ("qty", "unit", "note"):
+                    if entry[field]:
+                        pending[field] = f"{pending[field]} {entry[field]}".strip()
+            continue
+        label = seen_dates.get(day, day)
+        qty = _take("qty", entry["qty"])
+        unit = _wald_normalize_token(_take("unit", entry["unit"]))
+        note = _wald_normalize_token(_take("note", entry["note"]))
+        if not qty and page is not None and (unit or name):
+            qty = _wald_reread_qty(page, entry["y"], q_left, q_right, pitch)
+        if not unit and page is not None and (name or qty):
+            read_unit = _wald_read_text_cell(page, entry["y"], unit_left - 4, note_left - 2, pitch, min_len=1)
+            if _wald_is_unit(read_unit):
+                unit = read_unit
+        sheet_rows.append([label, name, qty, unit, note])
+
+    # A handwritten note or quantity after the last product name still belongs on the sheet.
+    if pending["qty"] or pending["note"]:
+        last_day = sheet_rows[-1][0] if len(sheet_rows) > 1 else ""
+        sheet_rows.append([
+            last_day,
+            "",
+            pending["qty"],
+            _wald_normalize_token(pending["unit"]) if pending["qty"] else "",
+            _wald_normalize_token(pending["note"]),
+        ])
+
+    # Second pass so a weekday read on a later line of the same day fills earlier products.
+    for row in sheet_rows[1:]:
+        day = _wald_date_label(row[0]).split(" ")[0] if row[0] else ""
+        if day and day in seen_dates:
+            row[0] = seen_dates[day]
+
+    if len(sheet_rows) <= 1:
+        return None
+    logger.info("ワルドデリカ OCR: extracted %d data rows from the date column", len(sheet_rows) - 1)
+    return {
+        "name": "ワルドデリカ OCR",
+        "rows": sheet_rows,
+        "hasHeader": True,
+        "headerIdx": 0,
+    }
+
+
 def _extract_wald_delica_rows(output: dict) -> Optional[dict]:
     """Extract 納品日 / 商品名 / 数量 / 単位 / 備考 in the printed column order.
 
@@ -1213,6 +1624,10 @@ def _extract_wald_delica_rows(output: dict) -> Optional[dict]:
     column; a date written in 備考 stays in 備考.
     """
     lines = (output.get("paddle") or {}).get("lines") or []
+    # This fax often loses the header words, so the date column is the anchor.
+    by_dates = _extract_wald_by_date_column(lines, str(output.get("_wald_image") or ""))
+    if by_dates:
+        return by_dates
     rows = _wald_group_rows(lines)
     if not rows:
         return None
@@ -1306,6 +1721,491 @@ def _extract_wald_delica_rows(output: dict) -> Optional[dict]:
         "hasHeader": True,
         "headerIdx": 0,
     }
+
+
+_HAI_PRICE = "単価/p（税別）"
+_HAI_NOTE = "備考・今週の産地状況"
+_HAI_FIXED = ["品目", "産地", "栽培区分", "規格・入数", _HAI_PRICE, "単価/cs", "JANコード", _HAI_NOTE]
+_HAI_DATE_RE = re.compile(r"(\d{1,2})\s*[/／月]\s*(\d{1,2})")
+_HAI_PACKED_DATE_RE = re.compile(r"(1[0-2])(\d{2})")
+_HAI_WEEKDAYS = "月火水木金土日"
+
+
+def _is_haibukiya_client(client_data: Optional[dict]) -> bool:
+    if not isinstance(client_data, dict):
+        return False
+    blob = " ".join(
+        str(client_data.get(k) or "")
+        for k in ("code", "name", "name_ja", "name_en")
+    ).lower()
+    return any(k in blob for k in ("haibukiya", "灰吹屋"))
+
+
+def _should_extract_haibukiya(client_data: Optional[dict], text: str) -> bool:
+    if isinstance(client_data, dict) and client_data:
+        return _is_haibukiya_client(client_data)
+    t = text or ""
+    return "灰吹屋" in t or ("品目" in t and "JAN" in t.upper() and "栽培" in t)
+
+
+def _hai_compact(text: str) -> str:
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    return re.sub(r"[\s\u3000]+", "", raw)
+
+
+def _hai_date_label(text: str) -> str:
+    """A delivery-date header, not a spec such as 200g/5p or 10/50."""
+    compact = _hai_compact(text)
+    compact = re.sub(r"[（(][月火水木金土日]曜?[）)]", "", compact)
+    compact = compact.replace("曜日", "").replace("曜", "")
+    if not compact or re.search(r"[^\d/月.]", compact):
+        return ""
+    match = _HAI_DATE_RE.fullmatch(compact)
+    if match:
+        month, day = int(match.group(1)), int(match.group(2))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return f"{month}/{day}"
+    match = _HAI_PACKED_DATE_RE.fullmatch(compact)
+    if match:
+        month, day = int(match.group(1)), int(match.group(2))
+        if 1 <= day <= 31:
+            return f"{month}/{day}"
+    return ""
+
+
+def _hai_weekday(text: str) -> str:
+    compact = _hai_compact(text)
+    if not compact or len(compact) > 4:
+        return ""
+    found = [ch for ch in _HAI_WEEKDAYS if ch in compact]
+    return found[0] if len(found) == 1 else ""
+
+
+def _hai_items(lines: list) -> list:
+    items = []
+    for line in lines:
+        bbox = line.get("bbox") or []
+        text = str(line.get("text") or "").strip()
+        if not text or len(bbox) < 2:
+            continue
+        xs = [p[0] for p in bbox]
+        ys = [p[1] for p in bbox]
+        xl, xr = min(xs), max(xs)
+        yt, yb = min(ys), max(ys)
+        items.append({
+            "text": text,
+            "xl": xl,
+            "xr": xr,
+            "xc": (xl + xr) / 2.0,
+            "y": (yt + yb) / 2.0,
+            "h": max(1.0, yb - yt),
+        })
+    return items
+
+
+def _hai_vertical_rules(page) -> list:
+    """X positions of the vertical rules that separate the printed columns."""
+    if page is None:
+        return []
+    height = page.shape[0]
+    band = page[int(height * 0.18):int(height * 0.72)]
+    if band.size == 0:
+        return []
+    frac = (band < 80).mean(axis=0)
+    xs = np.where(frac > 0.45)[0]
+    groups: list = []
+    for x in xs.tolist():
+        if not groups or x - groups[-1][-1] > 3:
+            groups.append([x])
+        else:
+            groups[-1].append(x)
+    return [float(sum(g) / len(g)) for g in groups]
+
+
+def _hai_grid_span(xc: float, rules: list, is_date: bool):
+    """The printed cell for one header.
+
+    A delivery date is two narrow cells: the quantity, then 変更.
+    The date label sits on the line between them, so the quantity is the
+    cell immediately to the left of that line.
+    """
+    if not rules:
+        return None
+    if is_date:
+        nearest = min(rules, key=lambda rule: abs(rule - xc))
+        lefts = [rule for rule in rules if rule < nearest - 8]
+        if not lefts:
+            return None
+        return lefts[-1] + 3.0, nearest - 3.0
+    lefts = [rule for rule in rules if rule <= xc]
+    rights = [rule for rule in rules if rule > xc + 2]
+    if not lefts or not rights:
+        return None
+    return lefts[-1] + 3.0, rights[0] - 3.0
+
+
+def _hai_cell_digits(page, row_y: float, x0: float, x1: float, pitch: float, max_ink: float, max_blobs: int) -> str:
+    """Read a compact printed number. A hatched date cell stays blank."""
+    if page is None:
+        return ""
+    half = max(12.0, min(pitch * 0.34, 22.0))
+    xa, xb = max(0, int(x0)), min(page.shape[1], int(x1))
+    ya, yb = max(0, int(row_y - half)), min(page.shape[0], int(row_y + half))
+    if xb - xa < 10 or yb - ya < 8:
+        return ""
+    cell = page[ya:yb, xa:xb]
+    ink = cell < 145
+    _wald_clear_grid(ink)
+    if float(ink.mean()) > max_ink:
+        return ""
+    height, width = ink.shape
+    seen = np.zeros_like(ink)
+    blobs = []
+    for yy in range(height):
+        for xx in range(width):
+            if not ink[yy, xx] or seen[yy, xx]:
+                continue
+            stack = [(yy, xx)]
+            seen[yy, xx] = True
+            pts = []
+            while stack:
+                y, x = stack.pop()
+                pts.append((y, x))
+                for ny in range(y - 1, y + 2):
+                    for nx in range(x - 1, x + 2):
+                        if 0 <= ny < height and 0 <= nx < width and ink[ny, nx] and not seen[ny, nx]:
+                            seen[ny, nx] = True
+                            stack.append((ny, nx))
+            ys = [p[0] for p in pts]
+            xs = [p[1] for p in pts]
+            top, bot = min(ys), max(ys)
+            left, right = min(xs), max(xs)
+            bh, bw = bot - top + 1, right - left + 1
+            if len(pts) < 8 or bh < 5 or bw < 2 or bw > width * 0.45 or bh > height * 0.9:
+                continue
+            blobs.append((left, top, bot, right))
+    if not blobs or len(blobs) > max_blobs:
+        return ""
+    # Two stacked prices become one tall blob. Read only the line at the cell center.
+    if any((b[2] - b[1]) > 16 for b in blobs):
+        mid = int(height / 2)
+        crop = cell[max(0, mid - 7):mid + 8, :]
+        text, score = _wald_recognize_line(crop)
+        digits = re.sub(r"\D", "", text)
+        return digits if score >= 0.55 else ""
+    cy = height / 2.0
+    anchor = min(blobs, key=lambda b: abs(((b[1] + b[2]) / 2.0) - cy))
+    anchor_y = (anchor[1] + anchor[2]) / 2.0
+    blobs = [b for b in blobs if abs(((b[1] + b[2]) / 2.0) - anchor_y) <= 6]
+    if not blobs:
+        return ""
+    blobs.sort(key=lambda b: b[0])
+    # A price or a date is one short number. Recognize the whole line once so
+    # a single 190 is not split into 1910.
+    if max_blobs <= 4:
+        left = min(b[0] for b in blobs)
+        right = max(b[3] for b in blobs)
+        top = min(b[1] for b in blobs)
+        bot = max(b[2] for b in blobs)
+        crop = cell[max(0, top - 2):bot + 3, max(0, left - 2):right + 3]
+        text, score = _wald_recognize_line(crop)
+        digits = re.sub(r"\D", "", text)
+        return digits if score >= 0.55 else ""
+    ocr = _get_paddle()
+    recognizer = getattr(ocr, "text_recognizer", None) if ocr is not None else None
+    if recognizer is None:
+        return ""
+    digits = []
+    for left, top, bot, right in blobs:
+        crop = cell[max(0, top - 2):bot + 3, max(0, left - 2):right + 3]
+        if crop.size == 0:
+            return ""
+        rgb = np.stack([crop, crop, crop], axis=-1)
+        try:
+            rec, _elapsed = recognizer([rgb])
+            text, score = rec[0]
+        except (Exception, SystemExit, TypeError, ValueError, IndexError):
+            return ""
+        piece = re.sub(r"\D", "", str(text or ""))
+        if score < 0.7 or not piece:
+            return ""
+        digits.append(piece)
+    return "".join(digits)
+
+
+def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]:
+    """Place each cell into the printed 灰吹屋 columns.
+
+    The sheet is 品目 / 産地 / 栽培区分 / 規格・入数 / 単価/p / 単価/cs /
+    JANコード / 備考, then one column per delivery date. Generic 商品コード
+    headers paste those values into the wrong columns.
+    """
+    items = _hai_items(lines)
+    if len(items) < 8:
+        return None
+    page = _wald_load_gray(image_path) if image_path else None
+    heights = sorted(it["h"] for it in items)
+    # A wrapped 品目 (ほうれん草 / に) sits about one line below the first token.
+    tol = max(10.0, heights[len(heights) // 2] * 1.05)
+
+    def _role(text: str) -> str:
+        compact = _hai_compact(text)
+        upper = compact.upper()
+        if "品目" in compact or compact in ("品名", "商品名"):
+            return "品目"
+        if "栽培" in compact or "我培" in compact or "培区分" in compact:
+            return "栽培区分"
+        if "規格" in compact or "入数" in compact:
+            return "規格・入数"
+        if "JAN" in upper:
+            return "JANコード"
+        if "備考" in compact or "産地状" in compact or ("今週" in compact and "産" in compact):
+            return _HAI_NOTE
+        if "産地" in compact:
+            return "産地"
+        return ""
+
+    named = [(it, _role(it["text"])) for it in items]
+    named = [(it, role) for it, role in named if role]
+    dates = [it for it in items if _hai_date_label(it["text"])]
+    if not named and len(dates) < 4:
+        return None
+
+    header_y = None
+    for it, role in named:
+        if role == "品目":
+            header_y = it["y"]
+            break
+    if header_y is None and named:
+        header_y = min(it["y"] for it, _role_name in named)
+    if header_y is None and dates:
+        header_y = min(it["y"] for it in dates)
+    if header_y is None:
+        return None
+
+    header_band = [it for it in items if abs(it["y"] - header_y) <= max(22.0, tol * 1.8)]
+    anchors: dict = {}
+    for it, role in named:
+        if abs(it["y"] - header_y) <= max(22.0, tol * 1.8) and role not in anchors:
+            anchors[role] = it["xc"]
+
+    price_bits = [
+        it for it in header_band
+        if not _hai_date_label(it["text"])
+        and ("単価" in _hai_compact(it["text"]) or _hai_compact(it["text"]).upper() in ("CS", "P", "/CS", "/P"))
+    ]
+    price_bits.sort(key=lambda it: it["xc"])
+    if len(price_bits) >= 2:
+        anchors.setdefault(_HAI_PRICE, price_bits[0]["xc"])
+        anchors.setdefault("単価/cs", price_bits[-1]["xc"])
+    elif len(price_bits) == 1:
+        anchors.setdefault(_HAI_PRICE, price_bits[0]["xc"])
+
+    if "規格・入数" in anchors and "JANコード" in anchors:
+        span = anchors["JANコード"] - anchors["規格・入数"]
+        anchors.setdefault(_HAI_PRICE, anchors["規格・入数"] + span * 0.28)
+        anchors.setdefault("単価/cs", anchors["規格・入数"] + span * 0.48)
+    if "品目" in anchors and "栽培区分" in anchors:
+        anchors.setdefault("産地", (anchors["品目"] + anchors["栽培区分"]) / 2.0)
+    elif "品目" in anchors and "規格・入数" in anchors:
+        span = anchors["規格・入数"] - anchors["品目"]
+        anchors.setdefault("産地", anchors["品目"] + span * 0.42)
+        anchors.setdefault("栽培区分", anchors["品目"] + span * 0.72)
+    elif "栽培区分" in anchors and "規格・入数" in anchors and anchors["栽培区分"] < anchors["規格・入数"]:
+        # 品目 and 産地 were not read. They sit one and two column-widths left of 栽培区分.
+        gap = anchors["規格・入数"] - anchors["栽培区分"]
+        anchors.setdefault("産地", anchors["栽培区分"] - gap)
+        anchors.setdefault("品目", anchors["栽培区分"] - 2 * gap)
+    elif "規格・入数" in anchors:
+        spec_x = anchors["規格・入数"]
+        anchors.setdefault("栽培区分", spec_x * 0.79)
+        anchors.setdefault("産地", spec_x * 0.59)
+        anchors.setdefault("品目", spec_x * 0.35)
+    if "JANコード" in anchors and _HAI_NOTE not in anchors:
+        anchors[_HAI_NOTE] = anchors["JANコード"] + 180
+    # Dates belong on the right of 備考. A 10/12 read over 規格 must not become a column.
+    right_edge = anchors.get(_HAI_NOTE) or anchors.get("JANコード") or anchors.get("単価/cs") or 0
+    date_headers = []
+    for it in dates:
+        if it["y"] > header_y + tol * 2 or it["xc"] <= right_edge + 20:
+            continue
+        label = _hai_date_label(it["text"])
+        if label and not any(abs(it["xc"] - prev["xc"]) < 20 for prev in date_headers):
+            date_headers.append({"xc": it["xc"], "xl": it["xl"], "y": it["y"], "label": label})
+    date_headers.sort(key=lambda d: d["xc"])
+    if not date_headers and _HAI_NOTE not in anchors and "JANコード" in anchors:
+        anchors[_HAI_NOTE] = anchors["JANコード"] + 180
+    if len(date_headers) < 2 and len(anchors) < 4:
+        return None
+
+    # Printed order on the left, then the delivery dates. Do not sort dates back into 規格.
+    ordered = [(anchors[key], key) for key in _HAI_FIXED if key in anchors]
+    ordered.sort(key=lambda pair: pair[0])
+    for date in date_headers:
+        # xl is the column start. The quantity sits to the right of the date label,
+        # so the next date's left edge is the boundary, not the midpoint of the labels.
+        ordered.append((date["xc"], date["label"], date["xl"]))
+    if len(ordered) < 4:
+        return None
+
+    edges = [float("-inf")]
+    for i in range(len(ordered) - 1):
+        nxt = ordered[i + 1]
+        if len(nxt) >= 3:
+            edges.append(float(nxt[2]) - 6.0)
+        else:
+            edges.append((ordered[i][0] + nxt[0]) / 2.0)
+    edges.append(float("inf"))
+    keys = [item[1] for item in ordered]
+    rules = _hai_vertical_rules(page)
+    spans = []
+    for i, key in enumerate(keys):
+        span = _hai_grid_span(ordered[i][0], rules, key not in _HAI_FIXED) if len(rules) >= 8 else None
+        if not span:
+            x0 = ordered[i][0] - 40 if edges[i] == float("-inf") else edges[i]
+            x1 = ordered[-1][0] + 40 if edges[i + 1] == float("inf") else edges[i + 1]
+            span = (x0, x1)
+        spans.append(span)
+
+    def _column(xc: float) -> str:
+        for i, key in enumerate(keys):
+            if spans[i][0] <= xc < spans[i][1]:
+                return key
+        best = min(range(len(keys)), key=lambda i: min(abs(xc - spans[i][0]), abs(xc - spans[i][1])))
+        return keys[best]
+
+    weekdays = [it for it in header_band if _hai_weekday(it["text"])]
+    headers = []
+    for key in keys:
+        if key in _HAI_FIXED:
+            headers.append(key)
+            continue
+        weekday = ""
+        xc = next(item[0] for item in ordered if item[1] == key)
+        nearest = None
+        for it in weekdays:
+            dist = abs(it["xc"] - xc)
+            if nearest is None or dist < nearest[0]:
+                nearest = (dist, _hai_weekday(it["text"]))
+        pitch = 80.0
+        if len(date_headers) >= 2:
+            pitch = min(abs(date_headers[i + 1]["xc"] - date_headers[i]["xc"]) for i in range(len(date_headers) - 1))
+        if nearest and nearest[0] <= pitch * 0.45:
+            weekday = nearest[1]
+        headers.append(f"{key}（{weekday}）" if weekday else key)
+
+    header_bottom = max(it["y"] for it in header_band) if header_band else header_y
+    body = [it for it in items if it["y"] > header_bottom + tol * 0.35]
+    body.sort(key=lambda it: (it["y"], it["xc"]))
+    rows: list = []
+    cur: list = []
+    for it in body:
+        if not cur or abs(it["y"] - cur[0]["y"]) <= tol:
+            cur.append(it)
+        else:
+            rows.append(cur)
+            cur = [it]
+    if cur:
+        rows.append(cur)
+
+    sheet_rows = [headers]
+    date_keys = set(headers) - set(_HAI_FIXED)
+    starts = [group[0]["y"] for group in rows]
+    diffs = [b - a for a, b in zip(starts, starts[1:]) if 8 < (b - a) < 90]
+    diffs.sort()
+    row_pitch = diffs[len(diffs) // 2] if diffs else 36.0
+    for row in rows:
+        cells = {key: [] for key in headers}
+        for it in sorted(row, key=lambda item: item["xc"]):
+            key = _column(it["xc"])
+            # Header labels are stored under the fixed name; date labels may include the weekday.
+            if key not in cells:
+                match = next((h for h in headers if h == key or h.startswith(key + "（")), "")
+                key = match
+            if key in cells:
+                cells[key].append(it["text"].strip())
+        record = []
+        for header in headers:
+            parts = [p for p in cells[header] if p]
+            if header == "JANコード":
+                digits = re.sub(r"\D", "", "".join(parts))
+                record.append(digits if len(digits) >= 8 else " ".join(parts))
+            elif header in date_keys:
+                nums = re.findall(r"\d{1,3}", _hai_compact(" ".join(parts)))
+                record.append(" ".join(nums))
+            else:
+                joined = re.sub(r"\s+", " ", " ".join(parts)).strip()
+                joined = re.sub(r"(?<=[ぁ-んァ-ン一-龯])\s+(?=[ぁ-んァ-ン一-龯])", "", joined)
+                record.append(joined)
+        if page is not None:
+            row_y = sum(it["y"] for it in row) / len(row)
+            for i, header in enumerate(headers):
+                x0, x1 = spans[i]
+                fresh = ""
+                if header == "JANコード":
+                    digits = _hai_cell_digits(page, row_y, x0, x1, row_pitch, 0.25, 16)
+                    if len(digits) == 13:
+                        fresh = digits
+                elif header in (_HAI_PRICE, "単価/cs"):
+                    digits = _hai_cell_digits(page, row_y, x0, x1, row_pitch, 0.2, 4)
+                    if 2 <= len(digits) <= 4 and not digits.startswith("0"):
+                        fresh = digits
+                elif header in date_keys:
+                    digits = _hai_cell_digits(page, row_y, x0, x1, row_pitch, 0.16, 2)
+                    if 1 <= len(digits) <= 2 and not (len(digits) > 1 and digits.startswith("0")):
+                        fresh = digits
+                old_digits = re.sub(r"\D", "", record[i])
+                if fresh and (not old_digits or len(fresh) >= len(old_digits)):
+                    record[i] = fresh
+        if not any(record):
+            continue
+        # A lone weekday or a repeated header is not a product row.
+        if record[0] in ("品目", "品名") or (len("".join(record)) <= 2 and not record[0]):
+            continue
+        # A wrapped product name is a short second line with no price or spec of its own.
+        name_i = headers.index("品目") if "品目" in headers else 0
+        spec_i = headers.index("規格・入数") if "規格・入数" in headers else -1
+        price_i = [i for i, h in enumerate(headers) if h in (_HAI_PRICE, "単価/cs")]
+        name = record[name_i]
+        has_price = any(record[i] for i in price_i)
+        has_spec = spec_i >= 0 and bool(record[spec_i])
+        if (
+            sheet_rows[-1:]
+            and sheet_rows[-1][0] != headers[0]
+            and len(name) <= 3
+            and not has_price
+            and not has_spec
+            and not any(record[i] for i, h in enumerate(headers) if h.startswith("10/") or "備考" in h)
+        ):
+            sheet_rows[-1][name_i] = (sheet_rows[-1][name_i] + name).strip()
+            continue
+        sheet_rows.append(record)
+
+    if len(sheet_rows) <= 1:
+        return None
+    logger.info("灰吹屋 OCR: extracted %d rows into %d columns", len(sheet_rows) - 1, len(headers))
+    return {
+        "name": "灰吹屋 OCR",
+        "rows": sheet_rows,
+        "hasHeader": True,
+        "headerIdx": 0,
+    }
+
+
+def _attach_haibukiya_sheet(output: dict, client_data: Optional[dict]) -> None:
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+    if not _should_extract_haibukiya(client_data, text):
+        return
+    lines = (output.get("paddle") or {}).get("lines") or []
+    sheet = _extract_haibukiya_rows(lines, str(output.get("_wald_image") or ""))
+    if not sheet:
+        return
+    output.setdefault("custom_sheets", []).insert(0, sheet)
+    headers = sheet["rows"][0]
+    output["haibukiya_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in sheet["rows"][1:]
+    ]
 
 
 def process_file(file_path: str, engines: str = "all", client_data: Optional[dict] = None) -> dict:

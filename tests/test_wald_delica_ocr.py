@@ -105,6 +105,108 @@ def test_wald_keeps_blank_qty_and_merged_dates():
     print("test_wald_keeps_blank_qty_and_merged_dates: PASSED")
 
 
+def test_wald_date_column_when_headers_are_missed():
+    """Real Paddle boxes from 10.10W: the header words were not read."""
+    def b(text, x, y, w, h=18):
+        return _box(text, x, y, w, h)
+
+    lines = [
+        b("10/18", 81, 552, 64),
+        b("日曜日", 87, 593, 49),
+        b("有機サニーレタス15入", 167, 590, 164),
+        b("箱", 546, 589, 19),
+        b("10月19日", 586, 589, 69),
+        b("デリカフ一ズ着", 701, 588, 104),
+        b("群馬県産有機力リーノケール5入", 165, 614, 238),
+        b("20", 469, 611, 26),
+        b("箱", 546, 614, 21),
+        b("山武", 624, 614, 34),
+        b("10/19", 81, 628, 64),
+        b("群馬県産有機ステッキオ", 167, 642, 180),
+        b("パック", 534, 640, 46),
+        b("川崎DC", 614, 634, 58),
+        b("月曜日", 89, 669, 48),
+        b("群馬県産有機カタロ一ニヤ", 165, 668, 197),
+        b("50", 469, 664, 24),
+        b("パツク", 527, 662, 47),
+        b("I崎DC", 616, 665, 54),
+        b("10/20", 81, 704, 65),
+        b("火曜日", 89, 745, 48),
+        b("10/21", 83, 777, 60),
+        b("水曜日", 89, 821, 50),
+        b("有機サニ一レタス15入", 167, 817, 164),
+        b("2", 475, 818, 14),
+        b("箱", 549, 817, 15),
+        b("10月22日", 588, 814, 69),
+        b("デリカフーズ着", 700, 813, 107),
+        b("10/22", 83, 853, 65),
+        b("北海道産有機玉ねぎお得用1kE", 165, 842, 223),
+        b("10入", 397, 845, 38),
+        b("箱", 546, 839, 19),
+        b("群馬県産有機力リーノケール5入", 167, 867, 239),
+        b("箱", 548, 864, 19),
+        b("木曜日", 87, 894, 53),
+        b("10/23", 83, 929, 65),
+        b("金曜日", 90, 973, 49),
+        b("10/24", 84, 1008, 62),
+        b("土曜日", 87, 1048, 53),
+        b("デリカフーズ納品先", 171, 1070, 146),
+    ]
+    sheet = eng._extract_wald_by_date_column(lines)
+    assert sheet is not None
+    body = sheet["rows"][1:]
+    assert [r[1] for r in body] == [
+        "有機サニーレタス15入",
+        "群馬県産有機カリーノケール5入",
+        "群馬県産有機ステッキオ",
+        "群馬県産有機カタローニャ",
+        "有機サニ一レタス15入",
+        "北海道産有機玉ねぎお得用1kg 10入",
+        "群馬県産有機カリーノケール5入",
+    ]
+    assert body[0][0] == "10/18 日曜日"
+    assert body[0][2] == ""
+    assert body[0][3] == "箱"
+    assert "デリカフ" in body[0][4] and "10月19日" in body[0][4]
+    assert body[1][0] == "10/19 月曜日"
+    assert body[1][2:] == ["20", "箱", "山武"]
+    assert body[2][0] == "10/19 月曜日"
+    assert body[2][2:] == ["", "パック", "川崎DC"]
+    assert body[3][2:] == ["50", "パック", "川崎DC"]
+    assert body[4][0] == "10/21 水曜日"
+    assert body[4][2:] == ["2", "箱", "10月22日 デリカフーズ着"]
+    assert body[5][0] == "10/22 木曜日"
+    assert body[5][2] == ""
+    assert "10入" in body[5][1]
+    assert body[6][0] == "10/22 木曜日"
+    assert body[6][2] == ""
+    assert all("納品先" not in r[1] for r in body)
+    print("test_wald_date_column_when_headers_are_missed: PASSED")
+
+
+def test_wald_keeps_handwritten_qty_without_a_product_name():
+    """A handwritten 数量 or 備考 is an order cell even when 商品名 was not read."""
+    def b(text, x, y, w=40, h=18):
+        return _box(text, x, y, w, h)
+
+    lines = [
+        b("10/18", 81, 552, 64),
+        b("10/19", 81, 628, 64),
+        b("10/20", 81, 704, 64),
+        b("10/21", 81, 777, 64),
+        b("20", 469, 640, 26),
+        b("箱", 546, 640, 21),
+        b("山武", 624, 670, 34),
+        b("箱", 546, 800, 21),
+    ]
+    sheet = eng._extract_wald_by_date_column(lines)
+    assert sheet is not None
+    body = sheet["rows"][1:]
+    assert any(row[2] == "20" and row[3] == "箱" for row in body)
+    assert any("山武" in row[4] for row in body)
+    print("test_wald_keeps_handwritten_qty_without_a_product_name: PASSED")
+
+
 def test_wald_not_applied_to_other_clients():
     output = _sample_output()
     eng._attach_wald_delica_sheet(output, {"code": "national", "name_ja": "ナショナル"})
@@ -146,6 +248,8 @@ def test_wald_rows_override_generic_alignment():
 
 if __name__ == "__main__":
     test_wald_keeps_blank_qty_and_merged_dates()
+    test_wald_date_column_when_headers_are_missed()
+    test_wald_keeps_handwritten_qty_without_a_product_name()
     test_wald_not_applied_to_other_clients()
     test_wald_rows_override_generic_alignment()
     print("ALL WALD DELICA TESTS PASSED")

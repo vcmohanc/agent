@@ -931,7 +931,29 @@ def apply_client_ocr_formatting(
                 tbl["client_headers"] = list(client_pub_cols)
                 tbl["client_header_found_at"] = 0
 
+    # 灰吹屋 columns are 品目 / 産地 / 単価/p / 単価/cs / JAN / 備考 / dates.
+    # The generic 商品コード headers shift every value one column to the left.
+    hai_rows = result.get("haibukiya_extracted_rows")
+    if isinstance(hai_rows, list) and hai_rows and _client_is_haibukiya(client_pub):
+        result["paddle_extracted_rows"] = hai_rows
+        hai_cols = list(hai_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = hai_rows
+                tbl["client_headers"] = hai_cols
+                tbl["client_header_found_at"] = 0
+
     return result
+
+
+def _client_is_haibukiya(client: Optional[dict]) -> bool:
+    if not isinstance(client, dict):
+        return False
+    blob = " ".join(
+        str(client.get(k) or "")
+        for k in ("code", "name", "name_ja", "name_en")
+    ).lower()
+    return any(k in blob for k in ("haibukiya", "灰吹屋"))
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
@@ -1642,7 +1664,7 @@ def _migrate():
             UPDATE ocr_clients
                SET header_row = 1,
                    heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-             WHERE code NOT IN ('fusui_project', 'nanohana', 'wald_delica')
+             WHERE code NOT IN ('fusui_project', 'nanohana', 'wald_delica', 'haibukiya')
                AND (heading_columns IS NULL OR heading_columns = '')
             """
         )
@@ -1664,6 +1686,19 @@ def _migrate():
                SET keywords = CONCAT(keywords, ',ワールドデリカ,worlddelica')
              WHERE code = 'wald_delica'
                AND keywords NOT LIKE '%ワールドデリカ%'
+            """
+        )
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況'
+             WHERE code = 'haibukiya'
+               AND (
+                    heading_columns IS NULL OR heading_columns = ''
+                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
+                    OR heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p, 単価/cs, JANコード, 備考・今週の産地状況'
+               )
             """
         )
         _seed_clients(cur)

@@ -6030,9 +6030,16 @@ function _renderXlsGrid(sheet) {
   }
   const _shouldHideRow = (rowCells) => {
     if (_dateColIndices.length < 2) return false;
-    return _dateColIndices.every(ci => {
+    const datesBlank = _dateColIndices.every(ci => {
       const v = String(rowCells[ci] ?? '').trim();
       return v === '' || v === '0' || v === '-' || v === '変更';
+    });
+    if (!datesBlank) return false;
+    // A 灰吹屋 row often has 品目 / 単価 / 備考 and no number under the dates.
+    // Keep it. Hide only a row that is empty outside the date columns too.
+    return !rowCells.some((cell, ci) => {
+      if (_dateColIndices.includes(ci)) return false;
+      return String(cell ?? '').trim() !== '';
     });
   };
 
@@ -6430,6 +6437,11 @@ function _buildDocTable(sheet) {
   }
   html += '</tbody></table></div>';
   return html;
+}
+
+function _isHaibukiyaClient(client) {
+  const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
+  return /haibukiya|灰吹屋/.test(blob);
 }
 
 function _isWaldClient(client) {
@@ -8130,7 +8142,27 @@ function renderResults(res, opts = {}) {
     ? res.custom_sheets.filter(s => s && s.name !== 'Full Text' && Array.isArray(s.rows) && s.rows.length > 0)
     : [];
 
-  if (!tables.length && customSheets.length > 0) {
+  const waldSheet = (_isWaldClient(activeClient) || Array.isArray(res.wald_extracted_rows))
+    ? customSheets.find(s => s && s.name === 'ワルドデリカ OCR' && Array.isArray(s.rows) && s.rows.length > 1)
+    : null;
+  const haiSheet = (_isHaibukiyaClient(activeClient) || Array.isArray(res.haibukiya_extracted_rows))
+    ? customSheets.find(s => s && s.name === '灰吹屋 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
+    : null;
+  if (waldSheet) {
+    const wIdx = waldSheet.headerIdx >= 0 ? waldSheet.headerIdx : 0;
+    const wHeaders = (waldSheet.rows[wIdx] || []).map(c => String(c ?? ''));
+    const wBody = waldSheet.rows.slice(wIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
+      esc(waldSheet.name || 'ワルドデリカ'), wHeaders, wBody, true
+    );
+  } else if (haiSheet) {
+    const hIdx = haiSheet.headerIdx >= 0 ? haiSheet.headerIdx : 0;
+    const hHeaders = (haiSheet.rows[hIdx] || []).map(c => String(c ?? ''));
+    const hBody = haiSheet.rows.slice(hIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
+      esc(haiSheet.name || '灰吹屋'), hHeaders, hBody, true
+    );
+  } else if (!tables.length && customSheets.length > 0) {
     document.getElementById("tablesOutput").innerHTML = customSheets.map((s, si) => {
       const caption = esc(s.name || `Sheet ${si + 1}`);
       const hIdx = (s.hasHeader && s.headerIdx >= 0 && s.headerIdx < s.rows.length) ? s.headerIdx : 0;
