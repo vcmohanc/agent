@@ -1297,12 +1297,133 @@ def _nat_canonicalize_rows(headers: list, body_rows: list) -> tuple[list, list]:
     return out_hdrs, out_body
 
 
+_NAT_QTY_RE = re.compile(r"^\d{1,3}\s*[cCｃＣ][sSｓＳ]$")
+
+
+def _nat_is_qty_token(text: str) -> bool:
+    t = _nat_compact(text)
+    return bool(_NAT_QTY_RE.match(t)) or t in {"休止", "欠品"}
+
+
+def _nat_build_14_centers(header_items: list, band_items: list) -> tuple[list[str], list[float]]:
+    """Build 14 column centers: 8 fixed + 6 date qty bands.
+
+    Critical: when OCR omits date headers, qty tokens (1cs) sit to the RIGHT of 備考.
+    Using 備考 as the last header with bound=inf dumps those into 備考 and then
+    empty date columns are injected — JAN/木/金/土 look blank. Explicit date
+    x-bands fix that.
+    """
+    role_x: dict = {}
+    role_label: dict = {}
+    for item in header_items:
+        role = _nat_header_role(item.get("text") or "")
+        if not role or role == "date":
+            continue
+        x = float(item.get("xl", item.get("x") or 0))
+        if role not in role_x or x < role_x[role]:
+            role_x[role] = x
+            role_label[role] = str(item.get("text") or "").strip()
+
+    fixed_roles = ["item", "origin", "cult", "spec", "price_p", "price_cs", "jan", "note"]
+    # Fallback x positions if a header was missed (relative to known anchors).
+    base = role_x.get("item") or (float(header_items[0].get("xl", header_items[0].get("x") or 0)) if header_items else 0.0)
+    defaults = {
+        "item": base,
+        "origin": role_x.get("item", base) + 80,
+        "cult": role_x.get("origin", base + 80) + 80,
+        "spec": role_x.get("cult", base + 160) + 90,
+        "price_p": role_x.get("spec", base + 250) + 90,
+        "price_cs": role_x.get("price_p", base + 340) + 70,
+        "jan": role_x.get("price_cs", base + 410) + 90,
+        "note": role_x.get("jan", base + 500) + 120,
+    }
+    for role in fixed_roles:
+        role_x.setdefault(role, defaults[role])
+
+    # Date centers: M/D headers and/or weekday tokens in the header band.
+    md_pts = []
+    wd_pts: dict = {d: [] for d in _NAT_WEEKDAYS}
+    for it in band_items:
+        text = str(it.get("text") or "")
+        x = float(it.get("xl", it.get("x") or 0))
+        if "変更" in text or "備考" in text or "数量" in text:
+            continue
+        lab = ""
+        compact = _nat_compact(text)
+        m = re.search(r"(\d{1,2})[/\.月](\d{1,2})", compact)
+        if m:
+            lab = f"{int(m.group(1))}/{int(m.group(2))}"
+            wd = next((ch for ch in _NAT_WEEKDAYS if ch in compact), "")
+            md_pts.append((x, lab, wd))
+            continue
+        wds = _nat_weekdays_in_text(text)
+        if len(wds) == 1 and len(compact) <= 4:
+            wd_pts[wds[0]].append(x)
+
+    date_centers: list[float] = []
+    date_labels: list[str] = []
+    if len(md_pts) >= 4:
+        md_pts.sort(key=lambda p: p[0])
+        # Dedupe nearby M/D
+        for x, lab, wd in md_pts:
+            if date_centers and abs(x - date_centers[-1]) < 25:
+                continue
+            date_centers.append(x)
+            label = f"{lab}（{wd}）" if wd else lab
+            date_labels.append(label)
+            if len(date_centers) >= 6:
+                break
+    if len(date_centers) < 4:
+        date_centers = []
+        date_labels = []
+        for d in _NAT_WEEKDAYS:
+            xs = wd_pts[d]
+            if not xs:
+                continue
+            date_centers.append(sum(xs) / len(xs))
+            date_labels.append(f"（{d}）")
+
+    note_x = role_x["note"]
+    page_right = max(
+        [float(it.get("xr", it.get("x") or 0) or 0) for it in band_items] + [note_x + 600]
+    )
+    # Synthesize missing day bands to the right of 備考 so 1cs can land there.
+    if len(date_centers) < 6:
+        start = max(note_x + 100, (date_centers[-1] + 40) if date_centers else note_x + 100)
+        span = max(page_right - start, 60 * (6 - len(date_centers)))
+        n_miss = 6 - len(date_centers)
+        step = span / max(n_miss, 1)
+        for i in range(n_miss):
+            date_centers.append(start + step * (i + 0.5))
+            date_labels.append(f"（{_NAT_WEEKDAYS[len(date_labels)]}）")
+    date_centers = date_centers[:6]
+    date_labels = date_labels[:6]
+    while len(date_labels) < 6:
+        date_labels.append(f"（{_NAT_WEEKDAYS[len(date_labels)]}）")
+        date_centers.append(note_x + 100 + 70 * len(date_centers))
+
+    centers = [role_x[r] for r in fixed_roles] + date_centers
+    labels = [role_label.get(r) or _NAT_FIXED_HEADERS[i] for i, r in enumerate(fixed_roles)] + date_labels
+    # Normalize fixed labels to canonical names for stable client heading.
+    labels = list(_NAT_FIXED_HEADERS) + date_labels[:6]
+    return labels, centers
+
+
+def _nat_assign_col(x: float, centers: list[float]) -> int:
+    if not centers:
+        return 0
+    return min(range(len(centers)), key=lambda i: abs(centers[i] - x))
+
+
 def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     """Extract ナショナル麻布 order rows from PaddleOCR lines.
 
     User sample layout (14 cols — same fixed block as 灰吹屋, but NO 変更 twins):
       品目 | 産地 | 栽培区分 | 規格・入数 | 単価/p | 単価/CS | JAN | 備考
-      | 9/21(月) … 9/26(土) qty (1cs / 2cs)
+      | Mon…Sat qty (1cs / 2cs)
+
+    Uses explicit x-bands for JAN + 6 date columns so qty/JAN are never swallowed
+    by 備考 when OCR omits those headers.
     """
     lines = output.get("paddle", {}).get("lines", [])
     if not lines:
@@ -1323,48 +1444,20 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
         return None
 
     header_items = rows[header_idx]
-    n_cols = len(header_items)
-    if n_cols < 6:
+    if len(header_items) < 5:
         return None
 
-    # Merge next row if it is only weekday / 数量 / 変更 sub-labels under dates.
-    if header_idx + 1 < len(rows):
-        nxt = rows[header_idx + 1]
-        nxt_txt = "".join(it["text"] for it in nxt)
-        if re.fullmatch(r"[\s（）()月火水木金土日数量変更]*", nxt_txt) and any(
-            ch in nxt_txt for ch in _NAT_WEEKDAYS
-        ):
-            for w in nxt:
-                compact = _nat_compact(w["text"])
-                wd = next((ch for ch in _NAT_WEEKDAYS if ch in compact), "")
-                if not wd or len(compact) > 6:
-                    continue
-                best = min(
-                    range(len(header_items)),
-                    key=lambda i: abs(header_items[i].get("x", 0) - w.get("x", 0)),
-                )
-                ht = str(header_items[best].get("text") or "")
-                if wd in ht:
-                    continue
-                if _nat_is_date_header(ht) or re.search(r"\d", ht):
-                    header_items[best]["text"] = f"{ht}（{wd}）" if ht else f"（{wd}）"
+    # Header band includes the next 2 rows (weekday / 数量 sub-headers).
+    band = list(header_items)
+    for j in range(header_idx + 1, min(header_idx + 3, len(rows))):
+        band.extend(rows[j])
 
-    col_xls = [item.get("xl", item["x"]) for item in header_items]
-    bounds: list = []
-    for i in range(len(col_xls) - 1):
-        bounds.append((col_xls[i] + col_xls[i + 1]) / 2)
-    bounds.append(float("inf"))
+    headers, centers = _nat_build_14_centers(header_items, band)
+    n_cols = len(headers)
+    assert n_cols == 14
 
-    def _col(xl: float) -> int:
-        for i, b in enumerate(bounds):
-            if xl < b:
-                return i
-        return len(bounds) - 1
-
-    raw_headers = [str(item["text"] or "").strip() for item in header_items]
-    raw_body = []
+    body: list = []
     for row in rows[header_idx + 1:]:
-        # Skip pure weekday/数量/変更 sub-header rows
         joined = "".join(it["text"] for it in row)
         if re.fullmatch(r"[\s（）()月火水木金土日数量変更]*", joined) and any(
             ch in joined for ch in _NAT_WEEKDAYS
@@ -1372,30 +1465,77 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
             continue
         cells = [""] * n_cols
         for item in row:
-            ci = _col(item.get("xl", item["x"]))
-            if ci < n_cols:
-                t = item["text"].strip()
-                cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
+            t = str(item.get("text") or "").strip()
+            if not t:
+                continue
+            x = float(item.get("xl", item.get("x") or 0))
+            ci = _nat_assign_col(x, centers)
+            cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
         if not any(c.strip() for c in cells):
             continue
-        raw_body.append(cells)
+        # Category-only row
+        if _nat_is_category(cells[0]) and not any(cells[1:]):
+            body.append(cells)
+            continue
+        # Split 産地 / 栽培区分
+        if not cells[2] and cells[1]:
+            m = re.search(r"(有機農産物|特別栽培|慣行栽培|転換中)", cells[1])
+            if m:
+                cells[2] = m.group(1)
+                cells[1] = cells[1][: m.start()].strip(" ・/")
+        # JAN: keep digits from JAN band; also pull digit-only tokens wrongly in note/date
+        jan_digits = re.sub(r"\D", "", cells[6])
+        if len(jan_digits) < 8:
+            for i in (5, 7, 8):
+                frag = re.sub(r"\D", "", cells[i])
+                if frag and not _nat_is_qty_token(cells[i]):
+                    # only steal pure digit fragments
+                    if re.fullmatch(r"[\d\s\-]+", cells[i] or ""):
+                        jan_digits += frag
+                        if i != 6:
+                            cells[i] = ""
+            if len(jan_digits) >= 8:
+                cells[6] = jan_digits
+            elif jan_digits:
+                cells[6] = jan_digits
+        else:
+            cells[6] = jan_digits
+        # Move qty tokens out of 備考 into nearest empty date col by keeping them
+        # if they already landed in date bands; if stuck in 備考, split multi-tokens.
+        note = cells[7]
+        if note and (_nat_is_qty_token(note) or re.search(r"\d+\s*[cCｃＣ][sSｓＳ]", note)):
+            # Don't let a lone 1cs sit in 備考 — push to first empty date col.
+            if _nat_is_qty_token(note):
+                for di in range(8, 14):
+                    if not cells[di]:
+                        cells[di] = note
+                        cells[7] = ""
+                        break
+        for di in range(8, 14):
+            if cells[di] and _JP_CHAR.search(_nat_compact(cells[di])) and not _nat_is_qty_token(cells[di]):
+                # JP bleed in date col → move to 備考 if note empty-ish
+                if not cells[7] or len(cells[7]) < 4:
+                    cells[7] = (cells[7] + " " + cells[di]).strip()
+                cells[di] = ""
+        for i, h in enumerate(headers):
+            if i == 6:
+                continue
+            cells[i] = _nat_clean_cell(h, cells[i])
+        body.append(cells)
 
-    if not raw_body:
+    if not body:
         return None
 
-    headers, body = _nat_canonicalize_rows(raw_headers, raw_body)
-    sheet_rows = [headers] + body
-
-    logger.info("ナショナル麻布 OCR: extracted %d data rows with %d columns", len(body), len(headers))
+    logger.info("ナショナル麻布 OCR: extracted %d data rows with %d columns", len(body), n_cols)
     sheet = {
         "name": "ナショナル麻布 OCR",
-        "rows": sheet_rows,
+        "rows": [headers] + body,
         "hasHeader": True,
         "headerIdx": 0,
         "clientHeaders": list(headers),
     }
     output["national_extracted_rows"] = [
-        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(n_cols)}
         for row in body
     ]
     return sheet
