@@ -731,7 +731,7 @@ _TODAY_ORDER_COLS = 8
 _TODAY_HAIBUKIYA_COLS = 20
 _TODAY_PROPS_COLS = 10
 _TODAY_TSUKIJI_COLS = 11
-_TODAY_NATIONAL_AZABU_COLS = 14
+_TODAY_NATIONAL_AZABU_COLS = 13  # 品目…JAN + Mon–Sat + 備考 (no 栽培区分 / no 変更)
 _TODAY_FUSUI_COLS = 6
 _TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
@@ -854,24 +854,25 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
         return rows
 
     if fmt == "national_azabu":
+        # Same layout as national_azabu_order.xlsx (no 栽培区分 / no 変更).
         rows = [
             {"type": "title",    "cells": ["発注書　ナショナル麻布株式会社 御中（発注分のみ）"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
             {"type": "meta",     "cells": ["青果部 沖津様　／　発注先：㈱ベジコープ（FAX 03-6808-0900）"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
             {"type": "meta",     "cells": ["見積期間：2026年10月19日（月）〜10月24日（土）販売分　／　単価は税別　／　作成：2026年10月13日 内藤 渉"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
             {"type": "spacer",   "cells": [""] * _TODAY_NATIONAL_AZABU_COLS},
             {"type": "header",   "cells": [
-                "品目", "産地", "栽培区分", "規格・入数", "単価/p（税別）", "単価/CS", "JANコード",
+                "品目", "産地", "規格・入数", "単価/p", "単価/cs", "JANコード",
                 "10/19\n月", "10/20\n火", "10/21\n水", "10/22\n木", "10/23\n金", "10/24\n土",
-                "備考・今週の産地状況",
+                "備考・産地状況",
             ]},
             {"type": "category", "cells": ["果菜類"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
-            {"type": "item",     "cells": ["ズッキーニ", "長野", "", "1本/10p", "250", "2,500", "4514811010289", "", "1cs", "", "1cs", "", "1cs", ""]},
-            {"type": "item",     "cells": ["イエローズッキーニ", "長野", "", "1本/10p", "190", "1,900", "4514811011460", "", "1cs", "", "", "", "1cs", ""]},
+            {"type": "item",     "cells": ["ズッキーニ", "長野", "1本/10p", "250", "2,500", "4514811010289", "", "1cs", "", "1cs", "", "1cs", ""]},
+            {"type": "item",     "cells": ["イエローズッキーニ", "長野", "1本/10p", "190", "1,900", "4514811011460", "", "1cs", "", "", "", "1cs", ""]},
             {"type": "category", "cells": ["根菜類"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
-            {"type": "item",     "cells": ["人参", "青森・北海道・山梨", "", "400g/18p", "220", "3,960", "4514811010111", "", "1cs", "", "1cs", "1cs", "1cs", ""]},
-            {"type": "item",     "cells": ["にんにく", "栃木", "", "1コ/10p", "198", "1,980", "4514811011187", "1cs", "1cs", "", "1cs", "1cs", "1cs", ""]},
+            {"type": "item",     "cells": ["人参", "青森・北海道・山梨", "400g/18p", "220", "3,960", "4514811010111", "", "1cs", "", "1cs", "1cs", "1cs", ""]},
+            {"type": "item",     "cells": ["にんにく", "栃木", "1コ/10p", "198", "1,980", "4514811011187", "1cs", "1cs", "", "1cs", "1cs", "1cs", ""]},
             {"type": "category", "cells": ["果物類"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
-            {"type": "item",     "cells": ["レモン", "熊本", "", "2コ/10p", "245", "2,450", "4514811010678", "1cs", "", "", "", "", "", ""]},
+            {"type": "item",     "cells": ["レモン", "熊本", "2コ/10p", "245", "2,450", "4514811010678", "1cs", "", "", "", "", "", ""]},
             {"type": "spacer",   "cells": [""] * _TODAY_NATIONAL_AZABU_COLS},
             {"type": "note",     "cells": ["※ 発注数の単位はケース（cs）。10/21（水）は納品なし（グレー）。"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
             {"type": "note",     "cells": ["※ 発注数の入っている品目のみ表示（発注なし・休止の品目は省略）。"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
@@ -1426,7 +1427,7 @@ _PRODUCT_BASE_COLS: dict = {
     "haibukiya": 7,
     "props_japan": 4,
     "tsukiji": 4,
-    "national_azabu": 7,
+    "national_azabu": 6,  # 品目 産地 規格 単価/p 単価/cs JAN (no 栽培区分)
     "fusui": 6,
     "nanohana": 6,
     "greenworld": 7,

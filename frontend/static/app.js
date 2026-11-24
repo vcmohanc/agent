@@ -175,9 +175,10 @@ const TODAY_ORDER_FORMATS = {
     defaultDate: '2026-09-21',
     titleMatch: 'プロップスジャパン',
   },
+  // Matches national_azabu_order.xlsx: no 栽培区分, no 変更 twins, 備考 last.
   national_azabu: {
-    cols: 14,
-    dayStartCol: 7,
+    cols: 13,
+    dayStartCol: 6,
     dayStep: 1,
     storageKey: 'ocr_today_order_sheet_v1_national_azabu',
     legacyStorageKey: null,
@@ -720,15 +721,16 @@ function _createTodayOrderInitialRows(fmt = _todayOrderCurrentFormat) {
       { type: 'meta',     cells: pad('青果部 沖津様　／　発注先：㈱ベジコープ（FAX 03-6808-0900）') },
       { type: 'meta',     cells: pad('見積期間：2026年10月19日（月）〜10月24日（土）販売分　／　単価は税別　／　作成：2026年10月13日 内藤 渉') },
       { type: 'spacer',   cells: Array(ncols).fill('') },
-      { type: 'header',   cells: ['品目', '産地', '栽培区分', '規格・入数', '単価/p（税別）', '単価/CS', 'JANコード', '10/19\n月', '10/20\n火', '10/21\n水', '10/22\n木', '10/23\n金', '10/24\n土', '備考・今週の産地状況'] },
+      // Same column order as national_azabu_order.xlsx (no 栽培区分 / no 変更).
+      { type: 'header',   cells: ['品目', '産地', '規格・入数', '単価/p', '単価/cs', 'JANコード', '10/19\n月', '10/20\n火', '10/21\n水', '10/22\n木', '10/23\n金', '10/24\n土', '備考・産地状況'] },
       { type: 'category', cells: pad('果菜類') },
-      { type: 'item',     cells: ['ズッキーニ', '長野', '', '1本/10p', '250', '2,500', '4514811010289', '', '1cs', '', '1cs', '', '1cs', ''] },
-      { type: 'item',     cells: ['イエローズッキーニ', '長野', '', '1本/10p', '190', '1,900', '4514811011460', '', '1cs', '', '', '', '1cs', ''] },
+      { type: 'item',     cells: ['ズッキーニ', '長野', '1本/10p', '250', '2,500', '4514811010289', '', '1cs', '', '1cs', '', '1cs', ''] },
+      { type: 'item',     cells: ['イエローズッキーニ', '長野', '1本/10p', '190', '1,900', '4514811011460', '', '1cs', '', '', '', '1cs', ''] },
       { type: 'category', cells: pad('根菜類') },
-      { type: 'item',     cells: ['人参', '青森・北海道・山梨', '', '400g/18p', '220', '3,960', '4514811010111', '', '1cs', '', '1cs', '1cs', '1cs', ''] },
-      { type: 'item',     cells: ['にんにく', '栃木', '', '1コ/10p', '198', '1,980', '4514811011187', '1cs', '1cs', '', '1cs', '1cs', '1cs', ''] },
+      { type: 'item',     cells: ['人参', '青森・北海道・山梨', '400g/18p', '220', '3,960', '4514811010111', '', '1cs', '', '1cs', '1cs', '1cs', ''] },
+      { type: 'item',     cells: ['にんにく', '栃木', '1コ/10p', '198', '1,980', '4514811011187', '1cs', '1cs', '', '1cs', '1cs', '1cs', ''] },
       { type: 'category', cells: pad('果物類') },
-      { type: 'item',     cells: ['レモン', '熊本', '', '2コ/10p', '245', '2,450', '4514811010678', '1cs', '', '', '', '', '', ''] },
+      { type: 'item',     cells: ['レモン', '熊本', '2コ/10p', '245', '2,450', '4514811010678', '1cs', '', '', '', '', '', ''] },
       { type: 'spacer',   cells: Array(ncols).fill('') },
       { type: 'note',     cells: pad('※ 発注数の単位はケース（cs）。10/21（水）は納品なし（グレー）。') },
       { type: 'note',     cells: pad('※ 発注数の入っている品目のみ表示（発注なし・休止の品目は省略）。') },
@@ -4455,10 +4457,11 @@ let _clientsSort       = { col: 'code', dir: 1 };
 let _clientHeadingTarget = null;
 
 const HEADING_PRESETS = {
-  // Fixed fields only — Mon–Sat qty + 備考 come from each OCR week (no 変更 twins).
+  // Fixed fields only (matches national_azabu_order.xlsx — no 栽培区分).
+  // Mon–Sat qty + 備考 come from each OCR week (no 変更 twins).
   national: {
     row: 1,
-    columns: '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・今週の産地状況'
+    columns: '品目, 産地, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・産地状況'
   },
   fusui: {
     row: 8,
@@ -5003,21 +5006,34 @@ function _applyClientHeadingToSheet(sheet, client) {
       if (iso) sheet.headingBaseDate = iso;
     }
   } else if (_isNationalClient(client)) {
-    // ナショナル: OCR sheet already has 品目…JAN | dates | 備考 (備考 last).
-    // Prefer that layout — never paste a 備考-before-dates / 変更 template.
+    // ナショナル layout ≠ 灰吹屋: 品目|産地|規格|単価|JAN|Mon–Sat|備考
+    // (no 栽培区分, no 変更). Prefer OCR sheet headers; never paste Haibukiya shape.
     const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
-    const rowHdr = Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx].map(c => String(c || '')) : [];
-    const hasSheetDates = rowHdr.some(h => _isDateColumn(h) || _parseWeekdayHeadingToken(h));
+    const rawHdr = Array.isArray(sheet.rows?.[hIdx])
+      ? sheet.rows[hIdx].map(c => String(c || ''))
+      : [];
+    // Drop Haibukiya 変更 twin columns if they leaked into this sheet.
+    const dropIdx = new Set();
+    rawHdr.forEach((h, i) => { if (/変更/.test(h)) dropIdx.add(i); });
+    if (dropIdx.size && Array.isArray(sheet.rows)) {
+      sheet.rows = sheet.rows.map(r => Array.isArray(r) ? r.filter((_, i) => !dropIdx.has(i)) : r);
+    }
+    const srcHdr = (Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx] : [])
+      .map(c => String(c || ''));
+    const hasSheetDates = srcHdr.some(h => _isDateColumn(h) || _parseWeekdayHeadingToken(h));
     let merged;
     if (hasSheetDates) {
-      merged = rowHdr.map(c => _formatHeadingWithDate(String(c || ''), sheet));
+      merged = srcHdr.map(c => _formatHeadingWithDate(String(c || ''), sheet));
     } else {
+      // Fixed left from client — exclude 栽培区分 / 備考 / dates / 変更.
       const fixedLeft = cols.filter(c =>
-        !_parseWeekdayHeadingToken(c) && !_isDateColumn(c) && !/備考/.test(c)
+        !_parseWeekdayHeadingToken(c) && !_isDateColumn(c)
+        && !/備考/.test(c) && !/栽培区分/.test(c) && !/変更/.test(c)
       );
-      const noteCol = cols.find(c => /備考/.test(c)) || '備考・今週の産地状況';
-      merged = [...fixedLeft, ...rowHdr.slice(fixedLeft.length)].map(c => _formatHeadingWithDate(c, sheet));
+      const noteCol = cols.find(c => /備考/.test(c) && !/栽培区分/.test(c)) || '備考・産地状況';
+      merged = [...fixedLeft, ...srcHdr.slice(fixedLeft.length)].map(c => _formatHeadingWithDate(c, sheet));
       if (!merged.some(h => /備考/.test(h))) merged.push(_formatHeadingWithDate(noteCol, sheet));
+      merged = merged.filter(h => !/変更/.test(h));
     }
     while (merged.length && !merged[merged.length - 1]) merged.pop();
     sheet.clientHeaders = merged;
@@ -6756,13 +6772,16 @@ function _haiCleanCell(header, value) {
 /**
  * Dedupe National date columns (Mon–Sat only — no 変更 twins).
  * Same week-dedupe idea as Haibukiya, without 変更 pairing.
+ * Also drops any 変更 columns (Haibukiya bleed) entirely.
  */
 function _dedupeNationalDateColumns(headers, bodyRows = []) {
   const hdrs = Array.isArray(headers) ? headers.map(c => String(c || '')) : [];
   const body = Array.isArray(bodyRows) ? bodyRows : [];
+  const drop = new Set();
+  hdrs.forEach((h, i) => { if (/変更/.test(h)) drop.add(i); });
   const dateMeta = [];
   hdrs.forEach((h, i) => {
-    if (/変更/.test(h)) return;
+    if (drop.has(i)) return;
     const tok = _parseWeekdayHeadingToken(h);
     if (!tok || !tok.dow) {
       if (!_isDateColumn(h)) return;
@@ -6773,7 +6792,8 @@ function _dedupeNationalDateColumns(headers, bodyRows = []) {
     dateMeta.push({ i, h, dow: tok.dow, md, isChange: false });
   });
   if (!dateMeta.length) {
-    return { headers: hdrs, keepIndices: hdrs.map((_, i) => i) };
+    const keepIndices = hdrs.map((_, i) => i).filter(i => !drop.has(i));
+    return { headers: keepIndices.map(i => hdrs[i]), keepIndices };
   }
 
   const fillScore = (ci) => body.reduce((n, r) => {
@@ -6787,7 +6807,6 @@ function _dedupeNationalDateColumns(headers, bodyRows = []) {
     byDow.get(m.dow).push(m);
   });
   const hasDupWeek = [...byDow.values()].some(arr => arr.length > 1);
-  const drop = new Set();
   if (hasDupWeek) {
     const slotScores = new Map();
     byDow.forEach(arr => {

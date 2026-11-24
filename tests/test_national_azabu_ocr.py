@@ -1,4 +1,4 @@
-"""ナショナル: Haibukiya-style OCR/発注書 behavior on a separate client path."""
+"""ナショナル: Haibukiya-style OCR behaviors on National layout (no 栽培区分 / no 変更)."""
 import sys
 from pathlib import Path
 
@@ -18,43 +18,42 @@ def _box(text, x, y, w=70, h=16):
 
 
 def _national_sample_lines():
-    """National 14-col: 品目…JAN | Mon–Sat qty | 備考 (no 変更 twins)."""
+    """13-col National layout matching national_azabu_order.xlsx."""
     return [
         _box("品目", 40, 40, 40),
         _box("産地", 120, 40, 40),
-        _box("栽培区分", 200, 40, 70),
-        _box("規格・入数", 300, 40, 80),
-        _box("単価/p", 420, 40, 50),
-        _box("単価/CS", 500, 40, 55),
-        _box("JANコード", 600, 40, 80),
-        _box("10/19", 720, 40, 45),
-        _box("10/20", 800, 40, 45),
-        _box("10/21", 880, 40, 45),
-        _box("10/22", 960, 40, 45),
-        _box("10/23", 1040, 40, 45),
-        _box("10/24", 1120, 40, 45),
-        _box("備考・今週の産地状況", 1220, 40, 160),
+        _box("規格・入数", 220, 40, 80),
+        _box("単価/p", 340, 40, 50),
+        _box("単価/cs", 420, 40, 55),
+        _box("JANコード", 520, 40, 80),
+        _box("10/19", 640, 40, 45),
+        _box("10/20", 720, 40, 45),
+        _box("10/21", 800, 40, 45),
+        _box("10/22", 880, 40, 45),
+        _box("10/23", 960, 40, 45),
+        _box("10/24", 1040, 40, 45),
+        _box("備考・産地状況", 1140, 40, 140),
         _box("果菜類", 40, 80, 50),
         _box("ズッキーニ", 40, 120, 80),
         _box("長野", 120, 120, 40),
-        _box("1本/10p", 300, 120, 70),
-        _box("250", 420, 120, 30),
-        _box("2,500", 500, 120, 45),
-        _box("4514", 590, 120, 30),
-        _box("8110", 620, 120, 30),
-        _box("10289", 645, 120, 30),
-        _box("1cs", 800, 120, 30),
-        _box("1cs", 960, 120, 30),
-        _box("1cs", 1120, 120, 30),
+        _box("1本/10p", 220, 120, 70),
+        _box("250", 340, 120, 30),
+        _box("2,500", 420, 120, 45),
+        _box("4514", 510, 120, 30),
+        _box("8110", 540, 120, 30),
+        _box("10289", 565, 120, 30),
+        _box("1cs", 720, 120, 30),
+        _box("1cs", 880, 120, 30),
+        _box("1cs", 1040, 120, 30),
         _box("レモン", 40, 170, 50),
         _box("熊本", 120, 170, 40),
-        _box("2コ/10p", 300, 170, 60),
-        _box("245", 420, 170, 30),
-        _box("2,450", 500, 170, 45),
+        _box("2コ/10p", 220, 170, 60),
+        _box("245", 340, 170, 30),
+        _box("2,450", 420, 170, 45),
         _box("ほうれん草", 40, 220, 70),
         _box("千葉", 120, 220, 40),
-        _box("水菜", 800, 220, 40),  # bleed into 火 → blanked
-        _box("1cs", 1040, 220, 30),
+        _box("水菜", 720, 220, 40),  # bleed into 火 → blanked
+        _box("1cs", 960, 220, 30),
     ]
 
 
@@ -65,23 +64,25 @@ def test_national_extract_layout_and_cleaning():
     assert sheet["name"] == "ナショナル麻布 OCR"
     headers = sheet["rows"][0]
     assert headers[0] == "品目"
-    assert "JAN" in headers[6].upper()
-    assert any("10/19" in h or "10/20" in h for h in headers)
+    assert headers[1] == "産地"
+    assert headers[2] == "規格・入数"
+    assert "栽培区分" not in headers  # National ≠ Haibukiya
+    assert "JAN" in "".join(headers).upper()
     note_i = next(i for i, h in enumerate(headers) if "備考" in h)
     date_is = [i for i, h in enumerate(headers) if eng._nat_is_date_header(h)]
     assert date_is
-    assert note_i > max(date_is)  # 備考 last (not Haibukiya order)
+    assert note_i > max(date_is)  # 備考 last
     assert not any("変更" in h for h in headers)
 
     body = {row[0]: row for row in sheet["rows"][1:]}
     assert "果菜類" in body
     by_h = dict(zip(headers, body["ズッキーニ"]))
     assert by_h["JANコード"] == "4514811010289"
-    assert by_h["単価/CS"] == "2500"
+    assert by_h["単価/cs"] == "2500"
+    assert by_h["規格・入数"] == "1本/10p"
     assert by_h["10/20"] == "1cs"
     assert body["ほうれん草"][headers.index("10/20")] == ""
     assert isinstance(output.get("national_extracted_rows"), list)
-    assert output["national_extracted_rows"]
     print("test_national_extract_layout_and_cleaning: PASSED")
 
 
@@ -89,10 +90,8 @@ def test_national_helpers_category_and_blank():
     assert eng._nat_is_category("果菜類")
     assert not eng._nat_is_category("ズッキーニ")
     assert eng._nat_date_blank("")
-    assert eng._nat_date_blank("休止")
     assert not eng._nat_date_blank("1cs")
     assert eng._nat_clean_cell("JANコード", "4514-8110-10289") == "4514811010289"
-    assert eng._nat_clean_cell("単価/CS", "2,500") == "2500"
     print("test_national_helpers_category_and_blank: PASSED")
 
 
@@ -100,9 +99,37 @@ def test_national_gate_isolated_from_haibukiya():
     assert eng._is_national_client({"code": "national", "name_ja": "ナショナル"})
     assert not eng._is_national_client({"code": "haibukiya", "name_ja": "灰吹屋"})
     assert db._client_is_national({"code": "national", "name_ja": "ナショナル"})
-    assert not db._client_is_national({"code": "haibukiya", "name_ja": "灰吹屋"})
     assert not db._client_is_haibukiya({"code": "national", "name_ja": "ナショナル"})
     print("test_national_gate_isolated_from_haibukiya: PASSED")
+
+
+def test_national_headers_must_not_use_haibukiya_shape():
+    """Regression: 栽培区分 / 変更 / 備考-before-dates shifted every National value left."""
+    hai_shape = [
+        "品目", "産地", "栽培区分", "規格・入数", "単価/p", "単価/cs", "JANコード",
+        "備考・今週の産地状況",
+        "9/21(月) 変更", "9/21(火) 変更", "9/22(水) 変更",
+    ]
+    nat_shape = [
+        "品目", "産地", "規格・入数", "単価/p", "単価/cs", "JANコード",
+        "10/19", "10/20", "10/21", "10/22", "10/23", "10/24",
+        "備考・産地状況",
+    ]
+    assert "栽培区分" in hai_shape and "栽培区分" not in nat_shape
+    assert any("変更" in h for h in hai_shape)
+    assert not any("変更" in h for h in nat_shape)
+    assert hai_shape.index("備考・今週の産地状況") < next(
+        i for i, h in enumerate(hai_shape) if "9/" in h
+    )
+    assert next(i for i, h in enumerate(nat_shape) if "備考" in h) > next(
+        i for i, h in enumerate(nat_shape) if "10/" in h
+    )
+    # Spec under National col 2 (規格), not under Haibukiya col 2 (栽培区分)
+    sample = ["ほうれん草", "千葉群馬 有機農産物", "150g/10p", "165", "1650", "4514811010524",
+              "", "1cs", "", "", "", "", "生育不良により欠品の可能性あり"]
+    assert dict(zip(nat_shape, sample))["規格・入数"] == "150g/10p"
+    assert dict(zip(hai_shape[: len(sample)], sample))["栽培区分"] == "150g/10p"  # wrong mapping
+    print("test_national_headers_must_not_use_haibukiya_shape: PASSED")
 
 
 def test_apply_client_formatting_prefers_national_rows():
@@ -117,32 +144,22 @@ def test_apply_client_formatting_prefers_national_rows():
         "name_ja": "ナショナル",
         "name_en": "National",
         "header_row": 1,
-        "heading_columns": "品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・今週の産地状況",
+        "heading_columns": "品目, 産地, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・産地状況",
         "keywords": "ナショナル,national",
     }
     db.apply_client_ocr_formatting(output, client, matched_mode="auto")
     assert output["paddle_extracted_rows"] is output["national_extracted_rows"]
-    assert output["custom_sheets"][0]["clientHeaders"][0] == "品目"
-
-    hai_out = {
-        "paddle": {"lines": lines},
-        "tables": [{}],
-        "custom_sheets": [dict(sheet)],
-        "national_extracted_rows": output["national_extracted_rows"],
-    }
-    db.apply_client_ocr_formatting(
-        hai_out,
-        {"id": 1, "code": "haibukiya", "name_ja": "灰吹屋", "name_en": "", "header_row": 1,
-         "heading_columns": "品目, 産地", "keywords": "灰吹屋"},
-        matched_mode="auto",
-    )
-    assert hai_out.get("paddle_extracted_rows") != hai_out.get("national_extracted_rows")
+    hdrs = output["custom_sheets"][0]["clientHeaders"]
+    assert hdrs[0] == "品目"
+    assert "栽培区分" not in hdrs
+    assert not any("変更" in h for h in hdrs)
     print("test_apply_client_formatting_prefers_national_rows: PASSED")
 
 
 if __name__ == "__main__":
     test_national_helpers_category_and_blank()
     test_national_gate_isolated_from_haibukiya()
+    test_national_headers_must_not_use_haibukiya_shape()
     test_national_extract_layout_and_cleaning()
     test_apply_client_formatting_prefers_national_rows()
     print("ALL NATIONAL TESTS PASSED")

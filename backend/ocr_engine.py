@@ -1032,9 +1032,11 @@ def _nat_is_date_header(text: str) -> bool:
 def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     """Extract ナショナル麻布 order rows from PaddleOCR lines.
 
-    Separate client from 灰吹屋. National printed layout:
-      品目 | 産地 | 栽培区分 | 規格・入数 | 単価/p | 単価/CS | JAN
+    Separate client from 灰吹屋. National printed layout
+    (matches national_azabu_order.xlsx — NOT Haibukiya):
+      品目 | 産地 | 規格・入数 | 単価/p | 単価/cs | JAN
       | Mon…Sat qty (one col per day — no 変更 twin) | 備考
+    (No 栽培区分 column — that Haibukiya field shifts every National value left.)
 
     Same OCR behaviors as Haibukiya (clean JAN/prices, skip bleed), adapted
     to National's column order. The sheet is a 2-column page layout; generic
