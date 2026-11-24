@@ -4876,6 +4876,7 @@ let _xlsSheets = [];
 let _xlsJobId = null;
 let _xlsResult = null;
 let _xlsDirty = false;
+let _xlsHtmlMode = false;
 let _xlsAllClients = [];
 
 function _markXlsDirty(dirty) {
@@ -5801,6 +5802,103 @@ function formatHeaderHtml(raw) {
   return `<div class="hdr-main">${esc(str)}</div>`;
 }
 
+function _renderHtmlTable(sheet) {
+  const wrap = document.getElementById('xlsHtmlWrap');
+  if (!wrap) return;
+
+  const { rows, hasHeader, headerIdx } = sheet;
+  if (!rows || rows.length === 0) {
+    wrap.innerHTML = '<div class="xls-loading">データなし</div>';
+    return;
+  }
+
+  const maxCols = Math.max(1, ...rows.map(r => r.length),
+    (sheet.clientHeaders || []).length,
+    (sheet.customHeaders || []).length);
+
+  // Resolve column headers
+  let headers = [];
+  if (Array.isArray(sheet.clientHeaders) && sheet.clientHeaders.length > 0) {
+    headers = Array.from({ length: maxCols }, (_, ci) => sheet.clientHeaders[ci] ?? '');
+  } else if (hasHeader && headerIdx >= 0 && headerIdx < rows.length) {
+    headers = Array.from({ length: maxCols }, (_, ci) =>
+      rows[headerIdx][ci] != null ? String(rows[headerIdx][ci]) : '');
+  } else if (sheet.customHeaders && sheet.customHeaders.some(h => h != null && String(h).trim())) {
+    headers = Array.from({ length: maxCols }, (_, ci) =>
+      sheet.customHeaders[ci] != null ? String(sheet.customHeaders[ci]) : _colLetter(ci));
+  }
+
+  // Determine body start row
+  const bodyStart = (hasHeader && headerIdx >= 0) ? headerIdx + 1 : 0;
+  const bodyRows  = rows.slice(bodyStart);
+
+  // Helper: is a row a category header (non-empty first cell, all others empty)?
+  function isCategoryRow(row) {
+    if (!row || !row.length) return false;
+    const first = String(row[0] ?? '').trim();
+    if (!first) return false;
+    return row.slice(1).every(c => !String(c ?? '').trim());
+  }
+
+  let html = '<div class="html-tbl-wrap"><table class="html-tbl">';
+
+  if (headers.length) {
+    html += '<thead><tr>';
+    headers.forEach(h => {
+      const lines = String(h ?? '').split(/\n/);
+      html += `<th>${lines.map(l => esc(l)).join('<br>')}</th>`;
+    });
+    html += '</tr></thead>';
+  }
+
+  html += '<tbody>';
+  bodyRows.forEach(row => {
+    if (!row) return;
+    const cells = Array.from({ length: maxCols }, (_, ci) =>
+      row[ci] != null ? String(row[ci]) : '');
+    const allEmpty = cells.every(c => !c.trim());
+    if (allEmpty) return; // skip spacer rows
+
+    if (isCategoryRow(cells)) {
+      html += `<tr class="html-tbl-category"><td colspan="${maxCols}">${esc(cells[0])}</td></tr>`;
+      return;
+    }
+
+    html += '<tr>';
+    cells.forEach((c, ci) => {
+      const cls = (headers.length > 0 && headers[ci]) ? ` data-col="${esc(headers[ci])}"` : '';
+      const isNum = /^[\d,.\-−]+$/.test(c.trim()) && c.trim() !== '';
+      html += `<td${cls}${isNum ? ' class="html-tbl-num"' : ''}>${esc(c)}</td>`;
+    });
+    html += '</tr>';
+  });
+  html += '</tbody></table></div>';
+
+  wrap.innerHTML = html;
+}
+
+function _setXlsHtmlMode(on) {
+  _xlsHtmlMode = !!on;
+  const gridWrap = document.getElementById('xlsGridWrap');
+  const htmlWrap = document.getElementById('xlsHtmlWrap');
+  const btn      = document.getElementById('xlsHtmlViewBtn');
+  if (gridWrap) gridWrap.classList.toggle('hidden', _xlsHtmlMode);
+  if (htmlWrap) htmlWrap.classList.toggle('hidden', !_xlsHtmlMode);
+  if (btn) {
+    btn.textContent = _xlsHtmlMode ? '⬡ スプレッドシート' : '📋 HTML表示';
+    btn.title       = _xlsHtmlMode ? 'スプレッドシート表示に戻す' : 'HTML表形式で表示';
+    btn.classList.toggle('active', _xlsHtmlMode);
+  }
+  if (_xlsHtmlMode) {
+    const sheet = _xlsSheets[_xlsActiveSheet];
+    if (sheet) _renderHtmlTable(sheet);
+  }
+}
+
+document.getElementById('xlsHtmlViewBtn')?.addEventListener('click', () => {
+  _setXlsHtmlMode(!_xlsHtmlMode);
+});
+
 function _renderXlsGrid(sheet) {
   const gridWrap  = document.getElementById('xlsGridWrap');
   const cellRefEl = document.getElementById('xlsCellRef');
@@ -6073,24 +6171,35 @@ function _renderXlsGrid(sheet) {
   for (let _ci = 0; _ci < maxCols; _ci++) {
     if (_isDateColumn(_resolveSheetColHeading(sheet, _ci))) _dateColIndices.push(_ci);
   }
+  const _isHaiSheet = /灰吹屋/.test(String(sheet.name || ''));
   const _shouldHideRow = (rowCells) => {
     if (_dateColIndices.length < 2) return false;
+    const name0 = String(rowCells[0] ?? '').trim();
+    // Skip section banners (葉物類 / 根菜類 / …) — no product / date data.
+    if (_isHaiSheet && name0 && (
+      name0.endsWith('類') || name0.includes('イタリア') || name0.includes('レストラン')
+      || name0.includes('ご確認') || name0.includes('サンプル') || name0.includes('今後の予定')
+    )) return true;
     const datesBlank = _dateColIndices.every(ci => {
       const v = String(rowCells[ci] ?? '').trim();
       return v === '' || v === '0' || v === '-' || v === '変更';
     });
+    // 灰吹屋: skip any row whose date columns are all empty.
+    if (_isHaiSheet) return datesBlank;
     if (!datesBlank) return false;
-    // A 灰吹屋 row often has 品目 / 単価 / 備考 and no number under the dates.
-    // Keep it. Hide only a row that is empty outside the date columns too.
+    // Other formats: hide only when the whole row is empty outside dates too.
     return !rowCells.some((cell, ci) => {
       if (_dateColIndices.includes(ci)) return false;
       return String(cell ?? '').trim() !== '';
     });
   };
 
-  // If the date-column filter would hide every data row, disable it so we always show something
+  // 灰吹屋: always apply empty-date / category filter.
+  // Other formats: if the filter would hide every data row, disable it so we still show something.
   const _nonHdrRows = rows.filter((_, ri) => !(hasHeader && ri === headerIdx));
-  const _applyRowFilter = _nonHdrRows.length > 0 && _nonHdrRows.some(r => !_shouldHideRow(r));
+  const _applyRowFilter = _isHaiSheet
+    ? _dateColIndices.length >= 2
+    : (_nonHdrRows.length > 0 && _nonHdrRows.some(r => !_shouldHideRow(r)));
 
   let visibleRowNum = 0;
   rows.forEach((rowCells, ri) => {
@@ -6230,6 +6339,7 @@ function _renderXlsGrid(sheet) {
     ? ` · Heading: Client (${activeClientObj.name_ja || activeClientObj.code})`
     : ((hasHeader && headerIdx >= 0) ? ` · Heading: Row ${headerIdx + 1}` : '');
   statusEl.textContent = `${dataRows} data rows × ${maxCols} cols${headerNote}`;
+  if (_xlsHtmlMode) _renderHtmlTable(sheet);
 }
 
 // ── 風水プロジェクト 発注書 Renderer ──
@@ -6489,24 +6599,128 @@ function _isHaibukiyaClient(client) {
   return /haibukiya|灰吹屋/.test(blob);
 }
 
-/** Keep one column per (weekday, 変更) — drops a second calendar week if headers were merged twice. */
-function _dedupeHaibukiyaDateHeaders(headers) {
+/**
+ * Dedupe Haibukiya date columns.
+ * - Same calendar date (or same weekday when M/D missing) + 変更 flag → keep first L→R.
+ * - When two full weeks were merged, keep the denser week (more filled cells); ties → first.
+ * Returns { headers, keepIndices } so body cells stay aligned.
+ */
+function _dedupeHaibukiyaDateColumns(headers, bodyRows = []) {
   const hdrs = Array.isArray(headers) ? headers.map(c => String(c || '')) : [];
-  const byKey = new Map();
+  const body = Array.isArray(bodyRows) ? bodyRows : [];
+  const dateMeta = [];
   hdrs.forEach((h, i) => {
     const tok = _parseWeekdayHeadingToken(h);
     if (!tok || !tok.dow) return;
-    const key = `${tok.dow}|${/変更/.test(h) ? '1' : '0'}`;
-    if (!byKey.has(key)) byKey.set(key, []);
-    byKey.get(key).push(i);
+    const isChange = /変更/.test(h);
+    const md = (tok.month && tok.day) ? `${tok.month}/${tok.day}` : '';
+    dateMeta.push({ i, h, dow: tok.dow, md, isChange });
   });
-  const drop = new Set();
-  for (const idxs of byKey.values()) {
-    if (idxs.length <= 1) continue;
-    // Keep the last (document week is usually appended after a stale template week).
-    for (let k = 0; k < idxs.length - 1; k++) drop.add(idxs[k]);
+  if (!dateMeta.length) {
+    return { headers: hdrs, keepIndices: hdrs.map((_, i) => i) };
   }
-  return hdrs.filter((_, i) => !drop.has(i));
+
+  const fillScore = (ci) => body.reduce((n, r) => {
+    const v = String((r || [])[ci] ?? '').trim();
+    return n + (v && v !== '0' && v !== '-' && v !== '変更' ? 1 : 0);
+  }, 0);
+
+  // Group qty columns by weekday to detect a duplicated week.
+  const qtyByDow = new Map();
+  dateMeta.filter(m => !m.isChange).forEach(m => {
+    if (!qtyByDow.has(m.dow)) qtyByDow.set(m.dow, []);
+    qtyByDow.get(m.dow).push(m);
+  });
+  const hasDupWeek = [...qtyByDow.values()].some(arr => arr.length > 1);
+
+  const drop = new Set();
+  if (hasDupWeek) {
+    // Score each "week slot" (0 = first occurrence of 月, 1 = second, …)
+    const slotScores = new Map();
+    qtyByDow.forEach(arr => {
+      arr.forEach((m, slot) => {
+        slotScores.set(slot, (slotScores.get(slot) || 0) + fillScore(m.i));
+      });
+    });
+    let bestSlot = 0;
+    let bestScore = -1;
+    for (const [slot, sc] of slotScores.entries()) {
+      if (sc > bestScore || (sc === bestScore && slot < bestSlot)) {
+        bestScore = sc;
+        bestSlot = slot;
+      }
+    }
+    // When all empty, keep the first week (left-to-right).
+    if (bestScore <= 0) bestSlot = 0;
+    qtyByDow.forEach(arr => {
+      arr.forEach((m, slot) => { if (slot !== bestSlot) drop.add(m.i); });
+    });
+    // Matching 変更 columns: same weekday slot order
+    const chgByDow = new Map();
+    dateMeta.filter(m => m.isChange).forEach(m => {
+      if (!chgByDow.has(m.dow)) chgByDow.set(m.dow, []);
+      chgByDow.get(m.dow).push(m);
+    });
+    chgByDow.forEach(arr => {
+      arr.forEach((m, slot) => { if (slot !== bestSlot) drop.add(m.i); });
+    });
+  }
+
+  // Exact same date label / same M/D+変更 → keep first only.
+  const seenExact = new Set();
+  dateMeta.forEach(m => {
+    if (drop.has(m.i)) return;
+    const key = m.md
+      ? `${m.md}|${m.isChange ? 1 : 0}`
+      : `${m.dow}|${m.isChange ? 1 : 0}|${m.h}`;
+    if (seenExact.has(key)) {
+      drop.add(m.i);
+      return;
+    }
+    seenExact.add(key);
+  });
+
+  const keepIndices = hdrs.map((_, i) => i).filter(i => !drop.has(i));
+  return {
+    headers: keepIndices.map(i => hdrs[i]),
+    keepIndices,
+  };
+}
+
+function _dedupeHaibukiyaDateHeaders(headers, bodyRows = []) {
+  return _dedupeHaibukiyaDateColumns(headers, bodyRows).headers;
+}
+
+function _haiIsCategoryRow(name) {
+  const n = String(name || '').trim();
+  if (!n) return false;
+  return n.endsWith('類') || n.includes('イタリア') || n.includes('レストラン')
+    || n.includes('ご確認') || n.includes('サンプル') || n.includes('今後の予定')
+    || n.startsWith('【') || n.startsWith('▼');
+}
+
+function _haiDateValueBlank(v) {
+  const s = String(v ?? '').trim();
+  return s === '' || s === '0' || s === '-' || s === '変更';
+}
+
+function _haiRowHasDateData(row, dateIndices) {
+  if (!dateIndices.length) return true;
+  return dateIndices.some(ci => !_haiDateValueBlank((row || [])[ci]));
+}
+
+function _haiCleanCell(header, value) {
+  let v = String(value ?? '').trim();
+  if (!v) return '';
+  const h = String(header || '');
+  if (h.includes('JAN')) {
+    const digits = v.replace(/\D/g, '');
+    return digits.length >= 8 ? digits : v;
+  }
+  if (h.includes('単価') || /価格|金額/.test(h)) {
+    return v.replace(/,/g, '');
+  }
+  return v;
 }
 
 function _isWaldClient(client) {
@@ -6617,26 +6831,28 @@ function _buildClientExtractedSheet(sheets, client) {
       const body = haiRows
         .filter((_, ri) => ri !== hdrIdx)
         .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
-      // Prefer the sheet's own headers; if missing, keep any date/変更 cols from
-      // clientHeaders so quantities are never dropped.
-      let outHdr = hdr.slice();
-      if (!outHdr.some(c => _isDateColumn(c) || _parseWeekdayHeadingToken(c))) {
+      let srcHdr = hdr.slice();
+      if (!srcHdr.some(c => _isDateColumn(c) || _parseWeekdayHeadingToken(c))) {
         const ch = Array.isArray(haiSheet.clientHeaders) ? haiSheet.clientHeaders : [];
         if (ch.some(c => _isDateColumn(c) || _parseWeekdayHeadingToken(c))) {
-          outHdr = ch.map(c => String(c || ''));
+          srcHdr = ch.map(c => String(c || ''));
         }
       }
-      // Drop a second week of dates if headers were merged twice (e.g. 10/12…+11/9…).
-      outHdr = _dedupeHaibukiyaDateHeaders(outHdr);
-      const width = Math.max(outHdr.length, ...body.map(r => r.length));
-      while (outHdr.length < width) outHdr.push('');
+      // No duplicate dates; keep denser week / first occurrence; align body cols.
+      const deduped = _dedupeHaibukiyaDateColumns(srcHdr, body);
+      const outHdr = deduped.headers;
+      const keep = deduped.keepIndices;
+      const dateIndices = outHdr
+        .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
+        .filter(i => i >= 0);
       const outBody = body
-        .map(r => {
-          const row = r.slice(0, width);
-          while (row.length < width) row.push('');
-          return row;
-        })
-        .filter(r => r.some(v => String(v).trim()));
+        .map(r => keep.map((ci, oi) => _haiCleanCell(outHdr[oi], (r || [])[ci])))
+        .filter(r => {
+          if (_haiIsCategoryRow(r[0])) return false;
+          if (!r.some(v => String(v).trim())) return false;
+          // Skip rows with empty date data.
+          return _haiRowHasDateData(r, dateIndices);
+        });
       if (outBody.length) {
         const built = {
           name: (client.name_ja || client.code || '') + ' 発注書',
@@ -6929,6 +7145,7 @@ async function openOrderPreview(jobId, filename) {
   _xlsJobId = jobId;
   _xlsResult = null;
   _markXlsDirty(false);
+  _setXlsHtmlMode(false);
   const delOrderBtn = document.getElementById('xlsDeleteOrderBtn');
   if (delOrderBtn) {
     delOrderBtn.disabled = false;
@@ -7938,12 +8155,19 @@ function _applyClientFormattingToTable(origHeaders, bodyRows2D, activeClient, re
   // 灰吹屋 sheets already carry the document week — don't overlay a second
   // week from heading_columns (that duplicated date columns in the grid).
   if (_isHaibukiyaClient(activeClient) && safeHeaders.some(h => _isDateColumn(h) || _parseWeekdayHeadingToken(h))) {
-    const body = headerIncludedInRows && safeRows.length > 1 ? safeRows.slice(1) : safeRows;
+    const rawBody = headerIncludedInRows && safeRows.length > 1 ? safeRows.slice(1) : safeRows;
+    const deduped = _dedupeHaibukiyaDateColumns(safeHeaders, rawBody);
+    const dateIndices = deduped.headers
+      .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
+      .filter(i => i >= 0);
+    const body = rawBody
+      .map(r => deduped.keepIndices.map((ci, oi) => _haiCleanCell(deduped.headers[oi], (r || [])[ci])))
+      .filter(r => !_haiIsCategoryRow(r[0]) && _haiRowHasDateData(r, dateIndices));
     return {
-      headerCols: _dedupeHaibukiyaDateHeaders(safeHeaders),
+      headerCols: deduped.headers,
       bodyRows: body,
       isClientFormatted: true,
-      maxCols: safeHeaders.length,
+      maxCols: deduped.headers.length,
     };
   }
 

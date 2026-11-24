@@ -2234,8 +2234,12 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
         for header in headers:
             parts = [p for p in cells[header] if p]
             if header == "JANコード":
+                # Continuous 13-digit JAN — strip spaces between OCR glyphs.
                 digits = re.sub(r"\D", "", "".join(parts))
                 record.append(digits if len(digits) >= 8 else " ".join(parts))
+            elif header in (_HAI_PRICE, "単価/cs"):
+                joined = re.sub(r"\s+", "", "".join(parts))
+                record.append(joined.replace(",", "").replace("，", ""))
             elif header in date_keys:
                 nums = re.findall(r"\d{1,3}", _hai_compact(" ".join(parts)))
                 record.append(" ".join(nums))
@@ -2292,6 +2296,8 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
         ):
             sheet_rows[-1][name_i] = (sheet_rows[-1][name_i] + name).strip()
             continue
+        # Keep category banners in the OCR sheet for layout fidelity.
+        # 発注書 / grid filters drop them and empty-date rows on output.
         sheet_rows.append(record)
 
     if len(sheet_rows) <= 1:
