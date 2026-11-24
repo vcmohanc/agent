@@ -515,6 +515,7 @@ def process_image(file_path: str, engines: str = "all", client_data: Optional[di
 
     _attach_wald_delica_sheet(output, client_data)
     _attach_haibukiya_sheet(output, client_data)
+    _attach_santoku_sheet(output, client_data)
     output.pop("_wald_image", None)
 
     return output
@@ -677,6 +678,7 @@ def process_pdf(file_path: str, engines: str = "all", client_data: Optional[dict
     output["_hai_pdf"] = file_path
     _attach_wald_delica_sheet(output, client_data)
     _attach_haibukiya_sheet(output, client_data)
+    _attach_santoku_sheet(output, client_data)
     output.pop("_hai_pdf", None)
     kept_image = output.pop("_wald_image", None)
     if kept_image and os.path.basename(str(kept_image)).startswith("wald_"):
@@ -2305,6 +2307,100 @@ def _hai_lines_from_pdf(pdf_path: str) -> list:
             "bbox": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
         })
     return lines
+
+
+_SAN_FIXED = ["商品名", "産地", "規格"]
+
+
+def _is_santoku_client(client_data: Optional[dict]) -> bool:
+    if not client_data:
+        return False
+    blob = " ".join(str(client_data.get(k) or "") for k in ("code", "name_ja", "name_en")).lower()
+    return bool(re.search(r"santoku|三徳", blob))
+
+
+def _should_extract_santoku(client_data: Optional[dict], text: str) -> bool:
+    if _is_santoku_client(client_data):
+        return True
+    return bool(re.search(r"三徳", text or ""))
+
+
+def _extract_santoku_rows(lines: list) -> Optional[list]:
+    items = _hai_items(lines)
+    if not items:
+        return None
+
+    # Collect anchor candidates from items that look like column headers
+    anchors: list = []
+    for it in items:
+        t = it["text"].strip()
+        if t in _SAN_FIXED:
+            anchors.append({"xc": it["xc"], "label": t, "y": it["y"]})
+        elif _hai_date_label(t):
+            anchors.append({"xc": it["xc"], "label": _hai_date_label(t), "y": it["y"]})
+        elif t in ("合計", "計", "総計"):
+            anchors.append({"xc": it["xc"], "label": t, "y": it["y"]})
+
+    if not anchors:
+        return None
+
+    # Determine header y as the minimum y among anchors
+    hdr_y = min(a["y"] for a in anchors)
+    anchors = [a for a in anchors if abs(a["y"] - hdr_y) < 25]
+    anchors.sort(key=lambda a: a["xc"])
+
+    # Need at least: 1 fixed col + 1 date col
+    if len(anchors) < 2:
+        return None
+
+    header = [a["label"] for a in anchors]
+
+    # x-tolerance for assigning items to column anchors (half a typical narrow cell)
+    tol = 60.0
+
+    # Group non-header items by row (quantise y to nearest 15 px)
+    rows_map: dict = {}
+    for it in items:
+        if abs(it["y"] - hdr_y) < 20:
+            continue
+        rk = round(it["y"] / 15) * 15
+        rows_map.setdefault(rk, []).append(it)
+
+    sheet_rows: list = [header]
+    for rk in sorted(rows_map):
+        cells = [""] * len(anchors)
+        for it in rows_map[rk]:
+            best_i, best_d = -1, float("inf")
+            for i, a in enumerate(anchors):
+                d = abs(it["xc"] - a["xc"])
+                if d < best_d:
+                    best_d, best_i = d, i
+            if best_i >= 0 and best_d <= tol:
+                cells[best_i] = (cells[best_i] + " " + it["text"].strip()).strip()
+        if any(c.strip() for c in cells):
+            sheet_rows.append(cells)
+
+    return sheet_rows if len(sheet_rows) > 1 else None
+
+
+def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+    if not _should_extract_santoku(client_data, text):
+        return
+    lines = (output.get("paddle") or {}).get("lines") or []
+    if not lines:
+        return
+    rows = _extract_santoku_rows(lines)
+    if not rows:
+        return
+    output.setdefault("custom_sheets", []).append(
+        {"name": "三徳 OCR", "rows": rows, "headerIdx": 0}
+    )
+    headers = rows[0]
+    output["santoku_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in rows[1:]
+    ]
 
 
 def _attach_haibukiya_sheet(output: dict, client_data: Optional[dict]) -> None:
