@@ -48,6 +48,15 @@ const API_BASE = location.protocol === "file:" ? "http://localhost:8080" : "";
     });
   });
 
+  // After "Save to DB" the page reloads with this flag → auto-open 発注一覧
+  try {
+    const redirectTo = sessionStorage.getItem('ocr_post_redirect');
+    if (redirectTo) {
+      sessionStorage.removeItem('ocr_post_redirect');
+      const targetBtn = document.querySelector(`.nav-item[data-view="${redirectTo}"]`);
+      if (targetBtn) targetBtn.click();
+    }
+  } catch {}
 })();
 
 // ============================================================
@@ -6877,13 +6886,43 @@ function _natCleanCell(header, value) {
   if (!v) return '';
   const h = String(header || '');
   if (/jan/i.test(h)) {
-    const digits = v.replace(/\D/g, '');
-    return digits.length >= 8 ? digits : v;
+    // PDF prints digits with gaps — always continuous digits, never spaces.
+    return v.replace(/\D/g, '');
   }
   if (h.includes('単価') || /価格|金額/.test(h)) {
     return v.replace(/,/g, '').replace(/，/g, '');
   }
   return v;
+}
+
+// Merge barcode-only rows (blank product name, digits only) into the preceding product row's JANコード cell.
+// Handles the case where PaddleOCR puts the JAN barcode on a separate line from the product.
+function _natMergeJanRows(headerCols, bodyRows) {
+  const janIdx = headerCols.findIndex(h => /JANコード|JAN/i.test(h));
+  if (janIdx < 0) return bodyRows;
+  const _JP = /[぀-鿿＀-￯]/; // hiragana/katakana/kanji/full-width
+  const result = [];
+  for (const row of bodyRows) {
+    const hasJapanese = row.some(v => _JP.test(String(v || '')));
+    const hasProduct = String(row[0] || '').trim().length > 0;
+    if (!hasJapanese && !hasProduct) {
+      // Collect all digit content across every cell — handles barcodes split across columns by x-alignment
+      const allDigits = row.map(v => String(v || '').replace(/\D/g, '')).join('');
+      if (allDigits.length >= 8) {
+        // Looks like a barcode row — merge into previous product row
+        if (result.length > 0) {
+          const prev = result[result.length - 1];
+          const prevJan = String(prev[janIdx] || '').replace(/\D/g, '');
+          if (prevJan.length < 8) {
+            prev[janIdx] = allDigits.slice(0, 13); // JAN codes are max 13 digits
+          }
+        }
+        continue; // Don't add barcode row to output
+      }
+    }
+    result.push(row.slice());
+  }
+  return result;
 }
 
 /**
@@ -7151,15 +7190,15 @@ function _buildClientExtractedSheet(sheets, client) {
       const dateIndices = outHdr
         .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
         .filter(i => i >= 0);
-      const outBody = ensured.rows
+      const mappedBody = ensured.rows
         .map(r => keep.map((ci, oi) => _natCleanCell(outHdr[oi], (r || [])[ci])))
         .filter(r => {
           if (_natIsCategoryRow(r[0])) return false;
-          if (!r.some(v => String(v).trim())) return false;
-          // When we only injected empty date cols, keep rows so headings are visible.
-          if (!hadRealDates) return true;
-          return _natRowHasDateData(r, dateIndices);
+          // Keep every row that has any non-empty cell — never drop by date data alone.
+          return r.some(v => String(v).trim());
         });
+      // Merge barcode-only follow rows (blank 品目, digits only) into prior JANコード.
+      const outBody = _natMergeJanRows(outHdr, mappedBody);
       if (outBody.length) {
         const built = {
           name: (client.name_ja || client.code || '') + ' 発注書',
@@ -7451,7 +7490,7 @@ async function openOrderPreview(jobId, filename) {
   _xlsJobId = jobId;
   _xlsResult = null;
   _markXlsDirty(false);
-  _setXlsHtmlMode(false);
+  _setXlsHtmlMode(true);
   const delOrderBtn = document.getElementById('xlsDeleteOrderBtn');
   if (delOrderBtn) {
     delOrderBtn.disabled = false;
@@ -8490,9 +8529,8 @@ function _applyClientFormattingToTable(origHeaders, bodyRows2D, activeClient, re
       .map(r => deduped.keepIndices.map((ci, oi) => _natCleanCell(deduped.headers[oi], (r || [])[ci])))
       .filter(r => {
         if (_natIsCategoryRow(r[0])) return false;
-        if (!r.some(v => String(v).trim())) return false;
-        if (ensured.injected) return true;
-        return _natRowHasDateData(r, dateIndices);
+        // Keep every row with any non-empty cell — never drop by date data alone.
+        return r.some(v => String(v).trim());
       });
     return {
       headerCols: deduped.headers,
@@ -8885,10 +8923,15 @@ function renderResults(res, opts = {}) {
     );
   } else if (natSheet) {
     const nIdx = natSheet.headerIdx >= 0 ? natSheet.headerIdx : 0;
-    const nHeaders = (natSheet.rows[nIdx] || []).map(c => String(c ?? ''));
-    const nBody = natSheet.rows.slice(nIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const nOrigHdrs = (natSheet.rows[nIdx] || []).map(c => String(c ?? ''));
+    const formatted = _applyClientFormattingToTable(nOrigHdrs, natSheet.rows, activeClient, res, {
+      headerIncludedInRows: true,
+      allowDeepHeaderSkip: true,
+      fallbackHeaderIdx: nIdx,
+    });
+    const mergedRows = _natMergeJanRows(formatted.headerCols, formatted.bodyRows);
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
-      esc(natSheet.name || 'ナショナル麻布'), nHeaders, nBody, true
+      esc(natSheet.name || 'ナショナル麻布'), formatted.headerCols, mergedRows, true
     );
   } else if (!tables.length && customSheets.length > 0) {
     document.getElementById("tablesOutput").innerHTML = customSheets.map((s, si) => {
@@ -9346,6 +9389,9 @@ if (saveDbBtn) {
         : "";
       showToast(`Saved "${saved.filename}" to database${clientTxt}`);
       if (typeof window._onJobSaved === "function") window._onJobSaved(saved, currentResult);
+      await new Promise(r => setTimeout(r, 800));
+      try { sessionStorage.setItem('ocr_post_redirect', 'order'); } catch {}
+      location.reload();
     } catch (err) {
       saveDbBtn.textContent = prevLabel;
       showToast("Save failed: " + err.message, true);

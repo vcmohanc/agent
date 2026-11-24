@@ -1009,11 +1009,51 @@ def _nat_clean_cell(header: str, value: str) -> str:
         return ""
     h = _nat_compact(header).lower()
     if "jan" in h:
-        digits = re.sub(r"\D", "", v)
-        return digits if len(digits) >= 8 else v
+        # PDF prints digits with gaps; always emit continuous digits (never spaces).
+        return re.sub(r"\D", "", v)
     if "単価" in header or "価格" in header or "金額" in header:
         return v.replace(",", "").replace("，", "")
     return v
+
+
+def _nat_is_digit_frag(text: str) -> bool:
+    """True for OCR glyph fragments that are only digits/spaces (JAN pieces)."""
+    t = str(text or "").strip()
+    if not t or _nat_is_qty_token(t):
+        return False
+    return bool(re.fullmatch(r"[\d\s\-]+", t)) and bool(re.search(r"\d", t))
+
+
+def _nat_assemble_jan_from_items(row_items: list, centers: list[float]) -> str:
+    """Join widely-spaced JAN digit glyphs in the CS→備考 band into one code.
+
+    National PDFs space each digit across the JAN cell. Nearest-center assignment
+    often dumps the rightmost glyphs into 備考 — collect by x-band instead.
+    """
+    if len(centers) < 8:
+        return ""
+    price_p_x, cs_x, jan_x, note_x = centers[4], centers[5], centers[6], centers[7]
+    # Start at midpoint CS→JAN so unit prices (3960/1650) on the CS column stay out.
+    left = (cs_x + jan_x) / 2.0
+    right = jan_x + max((note_x - jan_x) * 0.92, 40.0)
+    if len(centers) > 8:
+        right = min(right, float(centers[8]) - 15.0)
+    picked = []
+    for it in row_items:
+        t = str(it.get("text") or "").strip()
+        if not _nat_is_digit_frag(t):
+            continue
+        x = float(it.get("xl", it.get("x") or 0))
+        xc = float(it.get("x", x) or x)
+        digits = re.sub(r"\D", "", t)
+        # Short numeric tokens nearer price columns than JAN are unit prices, not JAN.
+        if len(digits) <= 4:
+            if abs(xc - cs_x) <= abs(xc - jan_x) or abs(xc - price_p_x) <= abs(xc - jan_x):
+                continue
+        if left <= xc <= right or left <= x <= right:
+            picked.append((x, t))
+    picked.sort(key=lambda p: p[0])
+    return re.sub(r"\D", "", "".join(t for _, t in picked))
 
 
 def _nat_is_date_header(text: str) -> bool:
@@ -1409,9 +1449,20 @@ def _nat_build_14_centers(header_items: list, band_items: list) -> tuple[list[st
     return labels, centers
 
 
-def _nat_assign_col(x: float, centers: list[float]) -> int:
+def _nat_assign_col(x: float, centers: list[float], text: str = "") -> int:
     if not centers:
         return 0
+    # Spaced JAN digits: prefer column 6 when the glyph sits between 単価/CS and 備考.
+    if _nat_is_digit_frag(text) and len(centers) >= 8:
+        cs_x, jan_x, note_x = centers[5], centers[6], centers[7]
+        right = note_x
+        if len(centers) > 8:
+            right = min(right, float(centers[8]) - 10.0)
+        digits = re.sub(r"\D", "", text)
+        # Keep short prices parked on the CS center (e.g. 3960).
+        near_cs = abs(x - cs_x) <= abs(x - jan_x) and len(digits) <= 4
+        if (cs_x < x < right) and not near_cs:
+            return 6
     return min(range(len(centers)), key=lambda i: abs(centers[i] - x))
 
 
@@ -1469,7 +1520,7 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
             if not t:
                 continue
             x = float(item.get("xl", item.get("x") or 0))
-            ci = _nat_assign_col(x, centers)
+            ci = _nat_assign_col(x, centers, t)
             cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
         if not any(c.strip() for c in cells):
             continue
@@ -1483,23 +1534,27 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
             if m:
                 cells[2] = m.group(1)
                 cells[1] = cells[1][: m.start()].strip(" ・/")
-        # JAN: keep digits from JAN band; also pull digit-only tokens wrongly in note/date
-        jan_digits = re.sub(r"\D", "", cells[6])
+        # JAN: assemble spaced digit glyphs from the CS→備考 x-band (sample PDF style).
+        jan_digits = _nat_assemble_jan_from_items(row, centers)
         if len(jan_digits) < 8:
-            for i in (5, 7, 8):
+            jan_digits = re.sub(r"\D", "", cells[6] or "") or jan_digits
+        if len(jan_digits) < 8:
+            for i in (7, 8):  # 備考 / first date — never steal short CS prices from col 5
+                if not _nat_is_digit_frag(cells[i]):
+                    continue
                 frag = re.sub(r"\D", "", cells[i])
-                if frag and not _nat_is_qty_token(cells[i]):
-                    # only steal pure digit fragments
-                    if re.fullmatch(r"[\d\s\-]+", cells[i] or ""):
-                        jan_digits += frag
-                        if i != 6:
-                            cells[i] = ""
-            if len(jan_digits) >= 8:
-                cells[6] = jan_digits
-            elif jan_digits:
-                cells[6] = jan_digits
-        else:
-            cells[6] = jan_digits
+                if frag:
+                    jan_digits += frag
+                    cells[i] = ""
+        cells[6] = jan_digits
+        # Scrub digit bleed into 備考 / first date when those digits are part of JAN.
+        if len(jan_digits) >= 8:
+            for i in (7, 8):
+                if not _nat_is_digit_frag(cells[i]):
+                    continue
+                frag = re.sub(r"\D", "", cells[i])
+                if frag and frag in jan_digits:
+                    cells[i] = ""
         # Move qty tokens out of 備考 into nearest empty date col by keeping them
         # if they already landed in date bands; if stuck in 備考, split multi-tokens.
         note = cells[7]
@@ -1519,6 +1574,7 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
                 cells[di] = ""
         for i, h in enumerate(headers):
             if i == 6:
+                cells[6] = _nat_clean_cell(h, cells[6])
                 continue
             cells[i] = _nat_clean_cell(h, cells[i])
         body.append(cells)

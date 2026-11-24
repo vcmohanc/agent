@@ -103,7 +103,82 @@ def test_national_helpers_category_and_blank():
     assert eng._nat_date_blank("")
     assert not eng._nat_date_blank("1cs")
     assert eng._nat_clean_cell("JANコード", "4 5 1 4 8 1 1 0 1 0 0 1 2") == "4514811010012"
+    assert eng._nat_clean_cell("JANコード", "4514 8110") == "45148110"
     print("test_national_helpers_category_and_blank: PASSED")
+
+
+def test_national_spaced_jan_digits_all_sample_codes():
+    """PDF spaces each JAN digit — must assemble continuous 13-digit codes, keep dates."""
+    sample_jans = [
+        "4514811010012", "4514811010524", "4514811010142", "4514811010470",
+        "4514811013785", "4514811013112", "4514811014072", "4514811010258",
+        "4514811012580", "4514811012337", "4514811012108", "4514811011255",
+        "4514811010029", "4514811010036", "4514811010197", "4514811010289",
+        "4514811011460", "4514811010111", "4514811010128", "4514811015895",
+        "4514811010104", "4514811013730", "4514811011187", "4514811010678",
+        "4514811014058", "4514811014362",
+    ]
+    lines = [
+        _box("品目", 40, 40, 40),
+        _box("産地", 120, 40, 40),
+        _box("栽培区分", 200, 40, 70),
+        _box("規格・入数", 300, 40, 80),
+        _box("単価/p", 420, 40, 50),
+        _box("単価/CS", 500, 40, 55),
+        _box("JANコード", 600, 40, 80),
+        _box("備考・今週の産地状況", 820, 40, 160),
+        _box("10/28", 1000, 40, 40),
+        _box("10/29", 1080, 40, 40),
+        _box("10/30", 1160, 40, 40),
+        _box("10/31", 1240, 40, 40),
+        _box("11/1", 1320, 40, 40),
+        _box("11/2", 1400, 40, 40),
+        _box("水", 1010, 58, 16),
+        _box("木", 1090, 58, 16),
+        _box("金", 1170, 58, 16),
+        _box("土", 1250, 58, 16),
+        _box("日", 1330, 58, 16),
+        _box("月", 1410, 58, 16),
+    ]
+    # Wide-spaced single-digit glyphs: rightmost digits sit near 備考 (live failure).
+    for ri, jan in enumerate(sample_jans):
+        y = 100 + ri * 22
+        lines.append(_box(f"品目{ri}", 40, y, 50))
+        lines.append(_box("千葉", 120, y, 40))
+        lines.append(_box("有機農産物", 200, y, 70))
+        lines.append(_box("100g/10p", 300, y, 60))
+        lines.append(_box("165", 420, y, 30))
+        lines.append(_box("1650", 500, y, 40))
+        for di, ch in enumerate(jan):
+            # Span ~560..790 so last digits fall past midpoint toward 備考
+            lines.append(_box(ch, 560 + di * 18, y, 12))
+        if ri % 3 == 0:
+            lines.append(_box("1cs", 1240, y, 28))  # 土
+            lines.append(_box("2cs", 1160, y, 28))  # 金
+            lines.append(_box("1cs", 1080, y, 28))  # 木
+
+    output = {"paddle": {"lines": lines}}
+    sheet = eng._extract_national_azabu_rows(output)
+    assert sheet is not None
+    headers = sheet["rows"][0]
+    assert headers[6] == "JANコード"
+    got = []
+    for row in sheet["rows"][1:]:
+        by = dict(zip(headers, row))
+        j = by.get("JANコード") or ""
+        if j:
+            got.append(j)
+            assert " " not in j
+            assert j.isdigit()
+            assert len(j) == 13
+    assert got == sample_jans
+    # Spot-check 木/金/土 still populated on first product row (week starts 水 in this fixture)
+    row0 = dict(zip(headers, next(r for r in sheet["rows"][1:] if r[0] == "品目0")))
+    date_hdrs = headers[8:]
+    assert row0[date_hdrs[1]] == "1cs"  # 木
+    assert row0[date_hdrs[2]] == "2cs"  # 金
+    assert row0[date_hdrs[3]] == "1cs"  # 土
+    print("test_national_spaced_jan_digits_all_sample_codes: PASSED")
 
 
 def test_national_gate_isolated_from_haibukiya():
@@ -204,6 +279,7 @@ if __name__ == "__main__":
     test_national_gate_isolated_from_haibukiya()
     test_national_injects_dates_after_bikou()
     test_national_keeps_jan_and_thu_fri_sat_qty()
+    test_national_spaced_jan_digits_all_sample_codes()
     test_national_sample_layout_order()
     test_apply_client_formatting_prefers_national_rows()
     print("ALL NATIONAL TESTS PASSED")
