@@ -1910,6 +1910,9 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
             return _HAI_NOTE
         if "産地" in compact:
             return "産地"
+        # Single-char OCR split of 産地 header (産 and 地 as separate glyphs)
+        if compact == "産":
+            return "産地"
         return ""
 
     named = [(it, _role(it["text"])) for it in items]
@@ -1935,6 +1938,7 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
     for it, role in named:
         if abs(it["y"] - header_y) <= max(22.0, tol * 1.8) and role not in anchors:
             anchors[role] = it["xc"]
+    _note_ocr_detected = _HAI_NOTE in anchors  # True when OCR found the 備考 header text
 
     price_bits = [
         it for it in header_band
@@ -1968,10 +1972,16 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
         anchors.setdefault("栽培区分", spec_x * 0.79)
         anchors.setdefault("産地", spec_x * 0.59)
         anchors.setdefault("品目", spec_x * 0.35)
-    if "JANコード" in anchors and _HAI_NOTE not in anchors:
-        anchors[_HAI_NOTE] = anchors["JANコード"] + 180
+    if _HAI_NOTE not in anchors:
+        for _fb_key in ("JANコード", "単価/cs", _HAI_PRICE, "規格・入数"):
+            if _fb_key in anchors:
+                _fb_offset = 180 if _fb_key == "JANコード" else (240 if "単価" in _fb_key else 320)
+                anchors[_HAI_NOTE] = anchors[_fb_key] + _fb_offset
+                break
     # Dates belong on the right of 備考. A 10/12 read over 規格 must not become a column.
-    right_edge = anchors.get(_HAI_NOTE) or anchors.get("JANコード") or anchors.get("単価/cs") or 0
+    # Only use the 備考 anchor as the right guard when it was actually OCR-detected.
+    # A fallback estimate may overshoot the date range and filter all date columns.
+    right_edge = (anchors.get(_HAI_NOTE) if _note_ocr_detected else None) or anchors.get("JANコード") or anchors.get("単価/cs") or 0
     date_headers = []
     for it in dates:
         if it["y"] > header_y + tol * 2 or it["xc"] <= right_edge + 20:
@@ -1980,10 +1990,45 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
         if label and not any(abs(it["xc"] - prev["xc"]) < 20 for prev in date_headers):
             date_headers.append({"xc": it["xc"], "xl": it["xl"], "y": it["y"], "label": label})
     date_headers.sort(key=lambda d: d["xc"])
+    # If the fallback placed 備考 past the first detected date, re-anchor it in the gap
+    # between JANコード and the first date (keeps it left of dates in `ordered`).
+    if not _note_ocr_detected and date_headers and _HAI_NOTE in anchors:
+        first_date_xc = date_headers[0]["xc"]
+        if anchors[_HAI_NOTE] >= first_date_xc:
+            jan_xc = anchors.get("JANコード") or anchors.get("単価/cs") or 0
+            if jan_xc and jan_xc < first_date_xc:
+                anchors[_HAI_NOTE] = jan_xc + (first_date_xc - jan_xc) * 0.60
+            else:
+                anchors[_HAI_NOTE] = first_date_xc - 60
     if not date_headers and _HAI_NOTE not in anchors and "JANコード" in anchors:
         anchors[_HAI_NOTE] = anchors["JANコード"] + 180
     if len(date_headers) < 2 and len(anchors) < 4:
         return None
+
+    # Guarantee ALL 8 fixed columns have an anchor position.
+    # Any still missing after the fallback chain are interpolated (or extrapolated)
+    # from their nearest known neighbours so they always appear in headers.
+    _known_fixed = [(anchors[k], i) for i, k in enumerate(_HAI_FIXED) if k in anchors]
+    _known_fixed.sort(key=lambda p: p[1])
+    if len(_known_fixed) >= 2:
+        for _mi, _mk in enumerate(_HAI_FIXED):
+            if _mk in anchors:
+                continue
+            _left = [(xc, idx) for xc, idx in _known_fixed if idx < _mi]
+            _right = [(xc, idx) for xc, idx in _known_fixed if idx > _mi]
+            if _left and _right:
+                _lx, _li = _left[-1]; _rx, _ri = _right[0]
+                anchors[_mk] = _lx + (_rx - _lx) * (_mi - _li) / (_ri - _li)
+            elif _left:
+                _lx, _li = _left[-1]
+                _step = ((_left[-1][0] - _left[-2][0]) / (_left[-1][1] - _left[-2][1])
+                         if len(_left) >= 2 else 60.0)
+                anchors[_mk] = _lx + _step * (_mi - _li)
+            elif _right:
+                _rx, _ri = _right[0]
+                _step = ((_right[1][0] - _right[0][0]) / (_right[1][1] - _right[0][1])
+                         if len(_right) >= 2 else 60.0)
+                anchors[_mk] = _rx - _step * (_ri - _mi)
 
     rules = _hai_vertical_rules(page)
     if len(rules) < 8 and pdf_path:
@@ -2017,7 +2062,9 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
         ):
             edges.append(float(cur[0]))
         elif len(nxt) >= 3 and nxt[2] is not None and not (len(nxt) >= 4 and nxt[3]):
-            edges.append(float(nxt[2]) - 6.0)
+            cand = float(nxt[2]) - 6.0
+            # Guard: inverted span fallback to midpoint (can happen for wide 備考 column)
+            edges.append(cand if cand > ordered[i][0] else (ordered[i][0] + nxt[0]) / 2.0)
         else:
             edges.append((ordered[i][0] + nxt[0]) / 2.0)
     edges.append(float("inf"))
@@ -2175,7 +2222,7 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
             and not is_category
             and not has_price
             and not has_spec
-            and not any(record[i] for i, h in enumerate(headers) if h.startswith("10/") or "備考" in h)
+            and not any(record[i] for i, h in enumerate(headers) if (h not in _HAI_FIXED) or h == _HAI_NOTE)
         ):
             sheet_rows[-1][name_i] = (sheet_rows[-1][name_i] + name).strip()
             continue
