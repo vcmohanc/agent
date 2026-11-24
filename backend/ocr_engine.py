@@ -1029,6 +1029,82 @@ def _nat_is_date_header(text: str) -> bool:
     return False
 
 
+_NAT_WEEKDAYS = ("月", "火", "水", "木", "金", "土")
+_NAT_MULTI_WDAY_RE = re.compile(r"[（(]?[月火水木金土][）)]?")
+
+
+def _nat_weekdays_in_text(text: str) -> list[str]:
+    """Ordered unique 月…土 found in a jammed OCR cell like '(月)(火)(水)(木)(金)(土)'."""
+    found = []
+    for m in _NAT_MULTI_WDAY_RE.finditer(str(text or "")):
+        ch = re.sub(r"[（）()]", "", m.group(0))
+        if ch in _NAT_WEEKDAYS and ch not in found:
+            found.append(ch)
+    return found
+
+
+def _nat_inject_missing_date_columns(headers: list, body_rows: list) -> tuple[list, list]:
+    """Ensure Mon–Sat qty columns exist between JAN and 備考.
+
+    National PDFs often OCR the weekday sub-header as one jammed cell under 備考,
+    so Client Heading (fixed-only) would otherwise show zero date columns.
+    """
+    hdrs = [str(h or "") for h in headers]
+    # Expand a single jammed weekday cell into 6 columns.
+    for i, h in enumerate(list(hdrs)):
+        wd = _nat_weekdays_in_text(h)
+        if len(wd) >= 4 and not re.search(r"\d{1,2}[/\.月]\d{1,2}", _nat_compact(h)):
+            labels = [f"（{d}）" for d in _NAT_WEEKDAYS]
+            hdrs = hdrs[:i] + labels + hdrs[i + 1:]
+            body_rows = [
+                (list(r[:i]) + [""] * 6 + list(r[i + 1:]))
+                if isinstance(r, (list, tuple)) else r
+                for r in body_rows
+            ]
+            break
+
+    date_idxs = [i for i, h in enumerate(hdrs) if _nat_is_date_header(h) and "備考" not in h]
+    if len(date_idxs) >= 4:
+        return hdrs, body_rows
+
+    jan_i = next((i for i, h in enumerate(hdrs) if "jan" in h.lower()), -1)
+    note_i = next((i for i, h in enumerate(hdrs) if "備考" in h), len(hdrs))
+    insert_at = note_i if note_i > max(jan_i, 0) else (jan_i + 1 if jan_i >= 0 else len(hdrs))
+    # Don't insert on top of existing sparse date cols — replace gap between JAN and 備考.
+    keep_prefix = hdrs[: insert_at]
+    keep_suffix = hdrs[insert_at:]
+    # Drop leftover non-date junk between JAN and 備考 that isn't fixed-field.
+    if jan_i >= 0:
+        keep_prefix = hdrs[: jan_i + 1]
+        mid = hdrs[jan_i + 1: note_i if note_i > jan_i else len(hdrs)]
+        mid_dates = [h for h in mid if _nat_is_date_header(h)]
+        keep_suffix = hdrs[note_i:] if note_i > jan_i else []
+        if len(mid_dates) >= 4:
+            return hdrs, body_rows
+        insert_at = jan_i + 1
+        # Rebuild body: keep cols 0..jan, skip mid, keep note onwards
+        new_body = []
+        for r in body_rows:
+            row = list(r) if isinstance(r, (list, tuple)) else []
+            prefix = row[: jan_i + 1]
+            suffix = row[note_i:] if note_i <= len(row) else []
+            while len(prefix) < jan_i + 1:
+                prefix.append("")
+            new_body.append(prefix + [""] * 6 + suffix)
+        labels = [f"（{d}）" for d in _NAT_WEEKDAYS]
+        return keep_prefix + labels + keep_suffix, new_body
+
+    labels = [f"（{d}）" for d in _NAT_WEEKDAYS]
+    new_hdrs = hdrs[:insert_at] + labels + hdrs[insert_at:]
+    new_body = []
+    for r in body_rows:
+        row = list(r) if isinstance(r, (list, tuple)) else []
+        while len(row) < insert_at:
+            row.append("")
+        new_body.append(row[:insert_at] + [""] * 6 + row[insert_at:])
+    return new_hdrs, new_body
+
+
 def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     """Extract ナショナル麻布 order rows from PaddleOCR lines.
 
@@ -1119,7 +1195,13 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     if len(sheet_rows) <= 1:
         return None
 
-    logger.info("ナショナル麻布 OCR: extracted %d data rows with %d columns", len(sheet_rows) - 1, n_cols)
+    # National PDFs often OCR weekday labels as one jammed cell — expand to Mon–Sat
+    # columns so 発注書 / Client Heading cannot drop the week.
+    body = sheet_rows[1:]
+    headers, body = _nat_inject_missing_date_columns(headers, body)
+    sheet_rows = [headers] + body
+
+    logger.info("ナショナル麻布 OCR: extracted %d data rows with %d columns", len(sheet_rows) - 1, len(headers))
     sheet = {
         "name": "ナショナル麻布 OCR",
         "rows": sheet_rows,

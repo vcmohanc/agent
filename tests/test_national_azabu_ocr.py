@@ -95,6 +95,29 @@ def test_national_helpers_category_and_blank():
     print("test_national_helpers_category_and_blank: PASSED")
 
 
+def test_national_injects_mon_sat_when_weekdays_jammed():
+    """OCR often dumps '(月)(火)(水)(木)(金)(土)' into one cell — expand to 6 cols."""
+    headers = ["品目", "産地", "規格・入数", "単価/p", "単価/cs", "JANコード", "備考・産地状況"]
+    # Jammed weekdays wrongly sitting in 備考-adjacent cell (before 備考).
+    headers_jam = [
+        "品目", "産地", "規格・入数", "単価/p", "単価/cs", "JANコード",
+        "(月)(火)(水)(木)(金)(土)", "備考・産地状況",
+    ]
+    body = [["ほうれん草", "千葉", "150g/10p", "165", "825", "4514811010524", "", "欠品"]]
+    new_h, new_b = eng._nat_inject_missing_date_columns(headers_jam, body)
+    date_cols = [h for h in new_h if eng._nat_is_date_header(h)]
+    assert len(date_cols) >= 6
+    assert any("備考" in h for h in new_h)
+    assert new_h.index([h for h in new_h if "備考" in h][0]) > max(
+        i for i, h in enumerate(new_h) if eng._nat_is_date_header(h)
+    )
+    # Fixed-only headers (no dates at all) also get Mon–Sat injected.
+    new_h2, new_b2 = eng._nat_inject_missing_date_columns(headers, [["水菜", "千葉", "150g", "1", "2", "12345678", "x"]])
+    assert sum(1 for h in new_h2 if eng._nat_is_date_header(h)) >= 6
+    assert len(new_b2[0]) == len(new_h2)
+    print("test_national_injects_mon_sat_when_weekdays_jammed: PASSED")
+
+
 def test_national_gate_isolated_from_haibukiya():
     assert eng._is_national_client({"code": "national", "name_ja": "ナショナル"})
     assert not eng._is_national_client({"code": "haibukiya", "name_ja": "灰吹屋"})
@@ -160,6 +183,7 @@ if __name__ == "__main__":
     test_national_helpers_category_and_blank()
     test_national_gate_isolated_from_haibukiya()
     test_national_headers_must_not_use_haibukiya_shape()
+    test_national_injects_mon_sat_when_weekdays_jammed()
     test_national_extract_layout_and_cleaning()
     test_apply_client_formatting_prefers_national_rows()
     print("ALL NATIONAL TESTS PASSED")
