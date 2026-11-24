@@ -745,7 +745,7 @@ _TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
 _TODAY_ROSEN_COLS = 13
 _TODAY_WORLDDELICA_COLS = 5
-_TODAY_SANTOKU_COLS = 11
+_TODAY_SANTOKU_COLS = 10
 _TODAY_JOSO_COLS = 8
 _TODAY_VALID_UNITS = (
     "cs", "p", "kg", "g", "束", "袋", "箱", "本", "個",
@@ -1023,7 +1023,7 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
 
     if fmt == "santoku":
         _start = _date(2026, 9, 28)
-        _day_cols = 7
+        _day_cols = 6
         _jp_wdays = ['日', '月', '火', '水', '木', '金', '土']
         _day_labels = [
             (_start + _timedelta(days=i)).strftime("%m/%d") + "\n" +
@@ -1184,7 +1184,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "santoku":
-        col_widths = {"A": 36.0, "B": 16.0, "C": 10.0, "D": 10.0, "E": 10.0, "F": 10.0, "G": 10.0, "H": 10.0, "I": 10.0, "J": 10.0, "K": 10.0}
+        col_widths = {"A": 36.0, "B": 16.0, "C": 10.0, "D": 10.0, "E": 10.0, "F": 10.0, "G": 10.0, "H": 10.0, "I": 10.0, "J": 10.0}
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "josoSeikyo":
@@ -1458,7 +1458,7 @@ _JP_WDAYS: list[str] = ['月', '火', '水', '木', '金', '土', '日']  # 0=Mo
 # How many header cells are date-related per format
 _DATE_COL_COUNT: dict[str, int] = {
     "chiba": 6, "haibukiya": 12, "tsukiji": 6, "national_azabu": 12,
-    "props_japan": 6, "rosen": 7, "santoku": 7,
+    "props_japan": 6, "rosen": 7, "santoku": 6,
 }
 
 
