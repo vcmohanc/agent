@@ -5013,52 +5013,6 @@ function _applyClientHeadingToSheet(sheet, client) {
       const iso = _detectSheetInitialIsoDate({ ...sheet, clientHeaders: merged, headingBaseDate: null });
       if (iso) sheet.headingBaseDate = iso;
     }
-  } else if (_isNationalClient(client)) {
-    // ナショナル layout ≠ 灰吹屋: 品目|産地|規格|単価|JAN|Mon–Sat|備考
-    // (no 栽培区分, no 変更). Prefer OCR sheet headers; inject week dates if missing.
-    const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
-    const rawHdr = Array.isArray(sheet.rows?.[hIdx])
-      ? sheet.rows[hIdx].map(c => String(c || ''))
-      : [];
-    const dropIdx = new Set();
-    rawHdr.forEach((h, i) => { if (/変更/.test(h)) dropIdx.add(i); });
-    if (dropIdx.size && Array.isArray(sheet.rows)) {
-      sheet.rows = sheet.rows.map(r => Array.isArray(r) ? r.filter((_, i) => !dropIdx.has(i)) : r);
-    }
-    let srcHdr = (Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx] : [])
-      .map(c => String(c || ''));
-    let body = (sheet.rows || [])
-      .filter((_, ri) => ri !== hIdx)
-      .map(r => Array.isArray(r) ? r.map(c => String(c ?? '')) : []);
-
-    // Client fixed-only template never includes Mon–Sat — inject from 基準日.
-    if (!sheet.headingBaseDate) {
-      const iso = _detectSheetInitialIsoDate({ ...sheet, clientHeaders: srcHdr, headingBaseDate: null });
-      if (iso) sheet.headingBaseDate = iso;
-    }
-    const ensured = _natEnsureWeekDateColumns(srcHdr, body, sheet.headingBaseDate);
-    srcHdr = ensured.headers;
-    body = ensured.rows;
-    if (ensured.injected) {
-      sheet.rows = [srcHdr, ...body];
-      sheet.hasHeader = true;
-      sheet.headerIdx = 0;
-    }
-
-    // clientHeaders = full sheet week (dates + 備考), not the short fixed template.
-    let merged = srcHdr.map(c => _formatHeadingWithDate(String(c || ''), sheet));
-    // If sheet still lacks fixed names, overlay fixed left labels from client config.
-    const fixedLeft = cols.filter(c =>
-      !_parseWeekdayHeadingToken(c) && !_isDateColumn(c) && !/変更/.test(c)
-    );
-    for (let i = 0; i < fixedLeft.length && i < merged.length; i++) {
-      if (!_isDateColumn(merged[i]) && !_parseWeekdayHeadingToken(merged[i]) && !/備考/.test(merged[i])) {
-        merged[i] = _formatHeadingWithDate(fixedLeft[i], sheet);
-      }
-    }
-    merged = merged.filter(h => !/変更/.test(h));
-    while (merged.length && !merged[merged.length - 1]) merged.pop();
-    sheet.clientHeaders = merged;
   } else {
     sheet.clientHeaders = cols.map(c => _formatHeadingWithDate(c, sheet));
   }
@@ -6657,12 +6611,6 @@ function _isHaibukiyaClient(client) {
   return /haibukiya|灰吹屋/.test(blob);
 }
 
-/** Separate client from 灰吹屋 — National-only OCR / 発注書 gates. */
-function _isNationalClient(client) {
-  const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
-  return /national|ナショナル|national_azabu/.test(blob);
-}
-
 /**
  * Dedupe Haibukiya date columns.
  * - Same calendar date (or same weekday when M/D missing) + 変更 flag → keep first L→R.
@@ -6787,228 +6735,6 @@ function _haiCleanCell(header, value) {
   return v;
 }
 
-/**
- * Dedupe National date columns (Mon–Sat only — no 変更 twins).
- * Same week-dedupe idea as Haibukiya, without 変更 pairing.
- * Also drops any 変更 columns (Haibukiya bleed) entirely.
- */
-function _dedupeNationalDateColumns(headers, bodyRows = []) {
-  const hdrs = Array.isArray(headers) ? headers.map(c => String(c || '')) : [];
-  const body = Array.isArray(bodyRows) ? bodyRows : [];
-  const drop = new Set();
-  hdrs.forEach((h, i) => { if (/変更/.test(h)) drop.add(i); });
-  const dateMeta = [];
-  hdrs.forEach((h, i) => {
-    if (drop.has(i)) return;
-    const tok = _parseWeekdayHeadingToken(h);
-    if (!tok || !tok.dow) {
-      if (!_isDateColumn(h)) return;
-      dateMeta.push({ i, h, dow: '', md: String(h).replace(/\s+/g, ''), isChange: false });
-      return;
-    }
-    const md = (tok.month && tok.day) ? `${tok.month}/${tok.day}` : '';
-    dateMeta.push({ i, h, dow: tok.dow, md, isChange: false });
-  });
-  if (!dateMeta.length) {
-    const keepIndices = hdrs.map((_, i) => i).filter(i => !drop.has(i));
-    return { headers: keepIndices.map(i => hdrs[i]), keepIndices };
-  }
-
-  const fillScore = (ci) => body.reduce((n, r) => {
-    const v = String((r || [])[ci] ?? '').trim();
-    return n + (!_natDateValueBlank(v) ? 1 : 0);
-  }, 0);
-
-  const byDow = new Map();
-  dateMeta.filter(m => m.dow).forEach(m => {
-    if (!byDow.has(m.dow)) byDow.set(m.dow, []);
-    byDow.get(m.dow).push(m);
-  });
-  const hasDupWeek = [...byDow.values()].some(arr => arr.length > 1);
-  if (hasDupWeek) {
-    const slotScores = new Map();
-    byDow.forEach(arr => {
-      arr.forEach((m, slot) => {
-        slotScores.set(slot, (slotScores.get(slot) || 0) + fillScore(m.i));
-      });
-    });
-    let bestSlot = 0;
-    let bestScore = -1;
-    for (const [slot, sc] of slotScores.entries()) {
-      if (sc > bestScore || (sc === bestScore && slot < bestSlot)) {
-        bestScore = sc;
-        bestSlot = slot;
-      }
-    }
-    if (bestScore <= 0) bestSlot = 0;
-    byDow.forEach(arr => {
-      arr.forEach((m, slot) => { if (slot !== bestSlot) drop.add(m.i); });
-    });
-  }
-
-  const seenExact = new Set();
-  dateMeta.forEach(m => {
-    if (drop.has(m.i)) return;
-    const key = m.md || (m.dow ? `${m.dow}|${m.h}` : m.h);
-    if (seenExact.has(key)) {
-      drop.add(m.i);
-      return;
-    }
-    seenExact.add(key);
-  });
-
-  const keepIndices = hdrs.map((_, i) => i).filter(i => !drop.has(i));
-  return {
-    headers: keepIndices.map(i => hdrs[i]),
-    keepIndices,
-  };
-}
-
-function _natIsCategoryRow(name) {
-  const n = String(name || '').trim();
-  if (!n) return false;
-  return n.endsWith('類') || n.startsWith('【') || n.startsWith('▼') || n.includes('ご確認');
-}
-
-function _natDateValueBlank(v) {
-  const s = String(v ?? '').trim();
-  // "1cs" / "2CS" are real National qty tokens — not blank.
-  return s === '' || s === '0' || s === '-' || s === '変更' || s === '休止';
-}
-
-function _natRowHasDateData(row, dateIndices) {
-  if (!dateIndices.length) return true;
-  return dateIndices.some(ci => !_natDateValueBlank((row || [])[ci]));
-}
-
-function _natCleanCell(header, value) {
-  let v = String(value ?? '').trim();
-  if (!v) return '';
-  const h = String(header || '');
-  if (/jan/i.test(h)) {
-    // PDF prints digits with gaps — always continuous digits, never spaces.
-    return v.replace(/\D/g, '');
-  }
-  if (h.includes('単価') || /価格|金額/.test(h)) {
-    return v.replace(/,/g, '').replace(/，/g, '');
-  }
-  return v;
-}
-
-// Merge barcode-only rows (blank product name, digits only) into the preceding product row's JANコード cell.
-// Handles the case where PaddleOCR puts the JAN barcode on a separate line from the product.
-function _natMergeJanRows(headerCols, bodyRows) {
-  const janIdx = headerCols.findIndex(h => /JANコード|JAN/i.test(h));
-  if (janIdx < 0) return bodyRows;
-  const _JP = /[぀-鿿＀-￯]/; // hiragana/katakana/kanji/full-width
-  const result = [];
-  for (const row of bodyRows) {
-    const hasJapanese = row.some(v => _JP.test(String(v || '')));
-    const hasProduct = String(row[0] || '').trim().length > 0;
-    if (!hasJapanese && !hasProduct) {
-      // Collect all digit content across every cell — handles barcodes split across columns by x-alignment
-      const allDigits = row.map(v => String(v || '').replace(/\D/g, '')).join('');
-      if (allDigits.length >= 8) {
-        // Looks like a barcode row — merge into previous product row
-        if (result.length > 0) {
-          const prev = result[result.length - 1];
-          const prevJan = String(prev[janIdx] || '').replace(/\D/g, '');
-          if (prevJan.length < 8) {
-            prev[janIdx] = allDigits.slice(0, 13); // JAN codes are max 13 digits
-          }
-        }
-        continue; // Don't add barcode row to output
-      }
-    }
-    result.push(row.slice());
-  }
-  return result;
-}
-
-/**
- * Ensure National Mon–Sat qty columns exist AFTER 備考 (user sample layout).
- * 品目|産地|栽培区分|規格|単価/p|単価/CS|JAN|備考|9/21(月)…9/26(土)
- */
-function _natEnsureWeekDateColumns(headers, bodyRows = [], isoBase = null) {
-  const hdrs = Array.isArray(headers) ? headers.map(c => String(c || '')) : [];
-  const body = Array.isArray(bodyRows) ? bodyRows.map(r => Array.isArray(r) ? r.map(c => String(c ?? '')) : []) : [];
-  const dows = ['月', '火', '水', '木', '金', '土'];
-
-  // Expand jammed "(月)(火)…" cell into 6 columns.
-  for (let i = 0; i < hdrs.length; i++) {
-    const matches = [...String(hdrs[i]).matchAll(/[（(]?([月火水木金土])[）)]?/g)].map(m => m[1]);
-    const uniq = [...new Set(matches)];
-    if (uniq.length >= 4 && !/\d{1,2}\s*[\/\.月]/.test(hdrs[i])) {
-      const labels = _natWeekDateLabels(isoBase, dows);
-      const newHdr = [...hdrs.slice(0, i), ...labels, ...hdrs.slice(i + 1)];
-      const newBody = body.map(r => [...r.slice(0, i), ...labels.map(() => ''), ...r.slice(i + 1)]);
-      return { headers: newHdr, rows: newBody, injected: true };
-    }
-  }
-
-  const dateIdxs = hdrs
-    .map((h, i) => ((_isDateColumn(h) || _parseWeekdayHeadingToken(h)) && !/備考/.test(h) && !/変更/.test(h)) ? i : -1)
-    .filter(i => i >= 0);
-  // Need all 6 Mon–Sat — stopping at 4 previously dropped 木/金/土.
-  if (dateIdxs.length >= 6) {
-    return { headers: hdrs, rows: body, injected: false };
-  }
-
-  // Insert/pad AFTER 備考 (sample). Keep existing date qty values.
-  let noteI = hdrs.findIndex(h => /備考/.test(h));
-  const insertAt = noteI >= 0 ? noteI + 1 : hdrs.length;
-  const labels = _natWeekDateLabels(isoBase, dows);
-  const existingLabels = dateIdxs.map(i => hdrs[i]);
-  const keepDates = existingLabels.slice(0, 6);
-  while (keepDates.length < 6) keepDates.push(labels[keepDates.length]);
-  const nonDateSuffix = hdrs.slice(insertAt).filter((h, idx) => {
-    const abs = insertAt + idx;
-    return !dateIdxs.includes(abs) && !/変更/.test(h);
-  });
-  // When dates already sit after 備考, rebuild from note+1; else prepend dates after 備考.
-  const datesAlreadyAfter = dateIdxs.length && dateIdxs.every(i => i >= insertAt);
-  let newHdr;
-  let newBody;
-  if (datesAlreadyAfter || dateIdxs.length) {
-    newHdr = [...hdrs.slice(0, insertAt), ...keepDates, ...nonDateSuffix.filter(h =>
-      !_isDateColumn(h) && !_parseWeekdayHeadingToken(h)
-    )];
-    newBody = body.map(r => {
-      const row = r.slice();
-      while (row.length < hdrs.length) row.push('');
-      const prefix = row.slice(0, insertAt);
-      const dateVals = dateIdxs.slice(0, 6).map(i => row[i] ?? '');
-      while (dateVals.length < 6) dateVals.push('');
-      const suffix = hdrs.map((_, i) => i).filter(i => i >= insertAt && !dateIdxs.includes(i) && !/変更/.test(hdrs[i])).map(i => row[i] ?? '');
-      return [...prefix, ...dateVals, ...suffix];
-    });
-  } else {
-    newHdr = [...hdrs.slice(0, insertAt), ...keepDates, ...hdrs.slice(insertAt)];
-    newBody = body.map(r => {
-      const row = r.slice();
-      while (row.length < insertAt) row.push('');
-      return [...row.slice(0, insertAt), ...keepDates.map(() => ''), ...row.slice(insertAt)];
-    });
-  }
-  return { headers: newHdr, rows: newBody, injected: true };
-}
-
-function _natWeekDateLabels(isoBase, dows = ['月', '火', '水', '木', '金', '土']) {
-  const m = isoBase && String(isoBase).match(/^(20\d{2})-(\d{1,2})-(\d{1,2})$/);
-  if (m) {
-    const yr = parseInt(m[1], 10), mo = parseInt(m[2], 10), da = parseInt(m[3], 10);
-    const base = new Date(yr, mo - 1, da);
-    if (!isNaN(base.getTime())) {
-      // Align so first label is 月 of that week if base is Mon; else start at base day.
-      return dows.map((d, i) => {
-        const dt = new Date(yr, mo - 1, da + i);
-        return `${dt.getMonth() + 1}/${dt.getDate()}（${_DOW_CHARS[dt.getDay()]}）`;
-      });
-    }
-  }
-  return dows.map(d => `（${d}）`);
-}
-
 function _isWaldClient(client) {
   const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
   return /wald|ワルド|ワールドデリカ|worlddelica/.test(blob);
@@ -7072,7 +6798,7 @@ function _alignRowsToWaldColumns(headers, bodyRows) {
 function _buildClientExtractedSheet(sheets, client) {
   if (!client) return null;
   const cols = _parseClientHeadingCols(client);
-  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isNationalClient(client)) return null;
+  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client)) return null;
 
   const mainSheet = sheets.find(s => s.name !== 'Full Text') || sheets[0];
   if (!mainSheet || !mainSheet.rows || mainSheet.rows.length < 2) return null;
@@ -7156,65 +6882,6 @@ function _buildClientExtractedSheet(sheets, client) {
       }
     }
     // Do not fall through to the fixed-column remapper — that drops date qty.
-    return null;
-  }
-
-  // ナショナル (separate client): same 発注書 clone/filter behavior as 灰吹屋,
-  // on National layout — 品目…JAN | Mon–Sat qty (no 変更) | 備考.
-  if (_isNationalClient(client)) {
-    const natSheet = sheets.find(s => s && /ナショナル.*OCR/.test(String(s.name || '')))
-      || sheets.find(s => s && String(s.name || '').includes('ナショナル'))
-      || mainSheet;
-    const natRows = natSheet?.rows;
-    if (Array.isArray(natRows) && natRows.length > 1) {
-      const hdrIdx = (natSheet.hasHeader && natSheet.headerIdx >= 0) ? natSheet.headerIdx : 0;
-      const hdr = (natRows[hdrIdx] || []).map(c => String(c || ''));
-      const body = natRows
-        .filter((_, ri) => ri !== hdrIdx)
-        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
-      let srcHdr = hdr.slice();
-      if (!srcHdr.some(c => _isDateColumn(c) || _parseWeekdayHeadingToken(c))) {
-        const ch = Array.isArray(natSheet.clientHeaders) ? natSheet.clientHeaders : [];
-        if (ch.some(c => _isDateColumn(c) || _parseWeekdayHeadingToken(c))) {
-          srcHdr = ch.map(c => String(c || ''));
-        }
-      }
-      const isoGuess = natSheet.headingBaseDate
-        || _detectSheetInitialIsoDate({ rows: [srcHdr, ...body], hasHeader: true, headerIdx: 0 })
-        || null;
-      const ensured = _natEnsureWeekDateColumns(srcHdr, body, isoGuess);
-      const hadRealDates = !ensured.injected;
-      const deduped = _dedupeNationalDateColumns(ensured.headers, ensured.rows);
-      const outHdr = deduped.headers;
-      const keep = deduped.keepIndices;
-      const dateIndices = outHdr
-        .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
-        .filter(i => i >= 0);
-      const mappedBody = ensured.rows
-        .map(r => keep.map((ci, oi) => _natCleanCell(outHdr[oi], (r || [])[ci])))
-        .filter(r => {
-          if (_natIsCategoryRow(r[0])) return false;
-          // Keep every row that has any non-empty cell — never drop by date data alone.
-          return r.some(v => String(v).trim());
-        });
-      // Merge barcode-only follow rows (blank 品目, digits only) into prior JANコード.
-      const outBody = _natMergeJanRows(outHdr, mappedBody);
-      if (outBody.length) {
-        const built = {
-          name: (client.name_ja || client.code || '') + ' 発注書',
-          rows: [outHdr, ...outBody],
-          hasHeader: true,
-          headerIdx: 0,
-          customHeaders: [],
-          clientHeaders: outHdr.slice(),
-          clientHeadingId: client.id != null ? client.id : null,
-          headingBaseDate: isoGuess || null,
-        };
-        const iso = _detectSheetInitialIsoDate(built);
-        if (iso) built.headingBaseDate = iso;
-        return built;
-      }
-    }
     return null;
   }
 
@@ -8517,28 +8184,6 @@ function _applyClientFormattingToTable(origHeaders, bodyRows2D, activeClient, re
   }
   // ナショナル: same table filters as 灰吹屋 (category / empty-date / clean),
   // with 1cs-aware blanks, no 変更 week pairs, and Mon–Sat injected if missing.
-  if (_isNationalClient(activeClient)) {
-    const rawBody = headerIncludedInRows && safeRows.length > 1 ? safeRows.slice(1) : safeRows;
-    const isoGuess = (typeof _xlsSheets !== 'undefined' && _xlsSheets[_xlsActiveSheet]?.headingBaseDate) || null;
-    const ensured = _natEnsureWeekDateColumns(safeHeaders, rawBody, isoGuess);
-    const deduped = _dedupeNationalDateColumns(ensured.headers, ensured.rows);
-    const dateIndices = deduped.headers
-      .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
-      .filter(i => i >= 0);
-    const body = ensured.rows
-      .map(r => deduped.keepIndices.map((ci, oi) => _natCleanCell(deduped.headers[oi], (r || [])[ci])))
-      .filter(r => {
-        if (_natIsCategoryRow(r[0])) return false;
-        // Keep every row with any non-empty cell — never drop by date data alone.
-        return r.some(v => String(v).trim());
-      });
-    return {
-      headerCols: deduped.headers,
-      bodyRows: body,
-      isClientFormatted: true,
-      maxCols: deduped.headers.length,
-    };
-  }
 
   const allSampleRows = safeHeaders.length ? [safeHeaders, ...safeRows] : safeRows;
   const enrichedCols = _getClientEnrichedHeaders(activeClient, allSampleRows, res);
@@ -8904,9 +8549,6 @@ function renderResults(res, opts = {}) {
   const haiSheet = (_isHaibukiyaClient(activeClient) || Array.isArray(res.haibukiya_extracted_rows))
     ? customSheets.find(s => s && s.name === '灰吹屋 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
-  const natSheet = (_isNationalClient(activeClient) || Array.isArray(res.national_extracted_rows))
-    ? customSheets.find(s => s && s.name === 'ナショナル麻布 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
-    : null;
   if (waldSheet) {
     const wIdx = waldSheet.headerIdx >= 0 ? waldSheet.headerIdx : 0;
     const wHeaders = (waldSheet.rows[wIdx] || []).map(c => String(c ?? ''));
@@ -8920,18 +8562,6 @@ function renderResults(res, opts = {}) {
     const hBody = haiSheet.rows.slice(hIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
       esc(haiSheet.name || '灰吹屋'), hHeaders, hBody, true
-    );
-  } else if (natSheet) {
-    const nIdx = natSheet.headerIdx >= 0 ? natSheet.headerIdx : 0;
-    const nOrigHdrs = (natSheet.rows[nIdx] || []).map(c => String(c ?? ''));
-    const formatted = _applyClientFormattingToTable(nOrigHdrs, natSheet.rows, activeClient, res, {
-      headerIncludedInRows: true,
-      allowDeepHeaderSkip: true,
-      fallbackHeaderIdx: nIdx,
-    });
-    const mergedRows = _natMergeJanRows(formatted.headerCols, formatted.bodyRows);
-    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
-      esc(natSheet.name || 'ナショナル麻布'), formatted.headerCols, mergedRows, true
     );
   } else if (!tables.length && customSheets.length > 0) {
     document.getElementById("tablesOutput").innerHTML = customSheets.map((s, si) => {
@@ -9203,11 +8833,11 @@ function renderResults(res, opts = {}) {
     let _ocrCols = null, _ocrDataRows = null;
 
     // Priority 1: paddle_extracted_rows — bbox-based alignment (best for image/PDF)
-    // 灰吹屋 / ナショナル: prefer keys from the extracted rows (document week),
+    // 灰吹屋: prefer keys from the extracted rows (document week),
     // not a stale client template that hard-codes another calendar week.
     if (Array.isArray(res.paddle_extracted_rows) && res.paddle_extracted_rows.length > 0) {
       let allKeys;
-      if (_isHaibukiyaClient(activeClient) || _isNationalClient(activeClient)) {
+      if (_isHaibukiyaClient(activeClient)) {
         // OCR keys only — do not merge client template week dates (duplicates).
         allKeys = [];
         res.paddle_extracted_rows.forEach(row => {
