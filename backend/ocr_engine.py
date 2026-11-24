@@ -1081,8 +1081,84 @@ def _nat_header_role(text: str) -> str:
     return ""
 
 
+def _nat_has_md(text: str) -> bool:
+    return bool(re.search(r"\d{1,2}[/\.月]\d{1,2}", _nat_compact(text)))
+
+
+def _nat_pick_date_sources(hdrs: list, roles: list) -> list[int]:
+    """Pick exactly the Mon–Sat qty columns — never 変更, never weekday twins of M/D.
+
+    Prefer M/D headers (9/21…). If OCR split 9/21 and 月 into two cells, keep only
+    the M/D cell so 木/金/土 are not pushed off the end of a 6-slot window.
+    """
+    md = [
+        i for i, h in enumerate(hdrs)
+        if _nat_has_md(h) and "変更" not in h and "備考" not in h
+    ]
+    if len(md) >= 4:
+        return md[:6]
+
+    # Bare weekdays / （木） only — one column per 月…土, left-to-right.
+    by_dow: dict = {d: [] for d in _NAT_WEEKDAYS}
+    for i, h in enumerate(hdrs):
+        if "変更" in h or "備考" in h:
+            continue
+        if not (_nat_is_date_header(h) or roles[i] == "date"):
+            continue
+        wds = _nat_weekdays_in_text(h)
+        if len(wds) == 1:
+            by_dow[wds[0]].append(i)
+        elif not wds and _nat_is_date_header(h):
+            # unlabeled date-ish — keep in order via md fallback already empty
+            pass
+    picked = []
+    for d in _NAT_WEEKDAYS:
+        if by_dow[d]:
+            picked.append(by_dow[d][0])
+    if len(picked) >= 4:
+        return picked[:6]
+
+    # Last resort: any non-変更 date-role / date-header, still exclude 変更.
+    fallback = [
+        i for i, h in enumerate(hdrs)
+        if "変更" not in h and "備考" not in h
+        and (_nat_is_date_header(h) or roles[i] == "date")
+    ]
+    return fallback[:6]
+
+
+def _nat_recover_jan(row: list, hdrs: list, roles: list, role_to_idx: dict) -> str:
+    """Keep JAN even when OCR splits digits across cells or misses the JAN header."""
+    jan_i = role_to_idx.get("jan", -1)
+    parts = []
+    if 0 <= jan_i < len(row):
+        parts.append(str(row[jan_i] or ""))
+    # Digit fragments between 単価/CS and 備考 (or first date) often belong to JAN.
+    cs_i = role_to_idx.get("price_cs", -1)
+    note_i = role_to_idx.get("note", -1)
+    lo = cs_i + 1 if cs_i >= 0 else 0
+    hi = note_i if note_i > lo else len(row)
+    for i in range(lo, min(hi, len(row))):
+        if i == jan_i:
+            continue
+        if roles[i] in ("item", "origin", "cult", "spec", "price_p", "price_cs", "note"):
+            continue
+        if roles[i] == "date" or _nat_is_date_header(hdrs[i] if i < len(hdrs) else ""):
+            continue
+        frag = str(row[i] or "").strip()
+        if re.search(r"\d", frag) and not _JP_CHAR.search(_nat_compact(frag)):
+            parts.append(frag)
+    digits = re.sub(r"\D", "", " ".join(parts))
+    if len(digits) >= 8:
+        return digits
+    # Soft keep: return best partial so the column is not blanked away.
+    if digits:
+        return digits
+    return str(row[jan_i] if 0 <= jan_i < len(row) else "") or ""
+
+
 def _nat_inject_missing_date_columns(headers: list, body_rows: list) -> tuple[list, list]:
-    """Ensure Mon–Sat qty columns exist AFTER 備考 (sample layout)."""
+    """Ensure all 6 Mon–Sat qty columns exist AFTER 備考 (sample layout)."""
     hdrs = [str(h or "") for h in headers]
     # Expand a single jammed weekday cell into 6 columns.
     for i, h in enumerate(list(hdrs)):
@@ -1097,35 +1173,51 @@ def _nat_inject_missing_date_columns(headers: list, body_rows: list) -> tuple[li
             ]
             break
 
-    date_idxs = [i for i, h in enumerate(hdrs) if _nat_is_date_header(h) and "備考" not in h]
-    if len(date_idxs) >= 4:
+    date_idxs = [
+        i for i, h in enumerate(hdrs)
+        if _nat_is_date_header(h) and "備考" not in h and "変更" not in h
+    ]
+    # Pad to a full Mon–Sat week — do not stop at 4 (that dropped 木/金/土).
+    if len(date_idxs) >= 6:
         return hdrs, body_rows
 
     note_i = next((i for i, h in enumerate(hdrs) if "備考" in h), -1)
     labels = [f"（{d}）" for d in _NAT_WEEKDAYS]
     if note_i >= 0:
-        # Dates go after 備考 (user sample / Haibukiya-like order).
         insert_at = note_i + 1
-        # Drop any stray mid dates already between fixed and 備考.
-        new_hdrs = hdrs[:insert_at] + labels + [
-            h for h in hdrs[insert_at:] if not _nat_is_date_header(h)
+        # Keep existing non-変更 date cols after 備考, then pad to 6.
+        existing = [
+            (i, hdrs[i]) for i in range(insert_at, len(hdrs))
+            if _nat_is_date_header(hdrs[i]) and "変更" not in hdrs[i]
         ]
+        keep_dates = [h for _, h in existing[:6]]
+        while len(keep_dates) < 6:
+            keep_dates.append(labels[len(keep_dates)])
+        non_date_suffix = [
+            h for h in hdrs[insert_at:]
+            if not _nat_is_date_header(h) and "変更" not in h
+        ]
+        new_hdrs = hdrs[:insert_at] + keep_dates[:6] + non_date_suffix
         new_body = []
         for r in body_rows:
             row = list(r) if isinstance(r, (list, tuple)) else []
-            while len(row) < insert_at:
+            while len(row) < len(hdrs):
                 row.append("")
-            suffix = [row[i] for i in range(insert_at, len(row)) if i >= len(hdrs) or not _nat_is_date_header(hdrs[i])]
-            # Simpler: keep prefix through 備考, then 6 blanks, then non-date suffix cells
             prefix = row[:insert_at]
-            rest = row[insert_at:]
-            new_body.append(prefix + [""] * 6 + rest)
-        # Align body width to headers
+            date_vals = []
+            for src_i, _ in existing[:6]:
+                date_vals.append(row[src_i] if src_i < len(row) else "")
+            while len(date_vals) < 6:
+                date_vals.append("")
+            suffix_vals = [
+                row[i] for i in range(insert_at, len(hdrs))
+                if not _nat_is_date_header(hdrs[i]) and "変更" not in hdrs[i]
+            ]
+            new_body.append(prefix + date_vals + suffix_vals)
         width = len(new_hdrs)
         new_body = [(r + [""] * width)[:width] for r in new_body]
         return new_hdrs, new_body
 
-    # No 備考 — append dates at end
     new_hdrs = hdrs + labels
     new_body = []
     for r in body_rows:
@@ -1138,6 +1230,7 @@ def _nat_canonicalize_rows(headers: list, body_rows: list) -> tuple[list, list]:
     """Map OCR columns onto the sample 14-col National order.
 
     品目|産地|栽培区分|規格・入数|単価/p|単価/CS|JAN|備考|Mon…Sat
+    Never drop JAN or 木/金/土 qty columns.
     """
     hdrs = [str(h or "") for h in headers]
     roles = [_nat_header_role(h) for h in hdrs]
@@ -1147,26 +1240,15 @@ def _nat_canonicalize_rows(headers: list, body_rows: list) -> tuple[list, list]:
             continue
         role_to_idx.setdefault(role, i)
 
-    date_src = [i for i, role in enumerate(roles) if role == "date"]
-    # Also treat weekday-only headers as dates
-    if len(date_src) < 4:
-        date_src = [i for i, h in enumerate(hdrs) if _nat_is_date_header(h) and "備考" not in h]
+    date_src = _nat_pick_date_sources(hdrs, roles)
 
     out_hdrs = list(_NAT_FIXED_HEADERS)
-    if len(date_src) >= 4:
-        # Keep up to 6 date labels from OCR (skip 変更)
-        date_labels = []
-        for i in date_src:
-            if "変更" in hdrs[i]:
-                continue
-            date_labels.append(hdrs[i])
-            if len(date_labels) >= 6:
-                break
-        while len(date_labels) < 6:
-            date_labels.append(f"（{_NAT_WEEKDAYS[len(date_labels)]}）")
-        out_hdrs = out_hdrs + date_labels[:6]
-    else:
-        out_hdrs = out_hdrs + [f"（{d}）" for d in _NAT_WEEKDAYS]
+    date_labels = []
+    for i in date_src:
+        date_labels.append(hdrs[i])
+    while len(date_labels) < 6:
+        date_labels.append(f"（{_NAT_WEEKDAYS[len(date_labels)]}）")
+    out_hdrs = out_hdrs + date_labels[:6]
 
     fixed_roles = ["item", "origin", "cult", "spec", "price_p", "price_cs", "jan", "note"]
     out_body = []
@@ -1174,6 +1256,9 @@ def _nat_canonicalize_rows(headers: list, body_rows: list) -> tuple[list, list]:
         row = list(r) if isinstance(r, (list, tuple)) else []
         cells = []
         for role in fixed_roles:
+            if role == "jan":
+                cells.append(_nat_recover_jan(row, hdrs, roles, role_to_idx))
+                continue
             src = role_to_idx.get(role, -1)
             cells.append(str(row[src] if 0 <= src < len(row) else "") or "")
         # Split 産地+有機農産物 when 栽培区分 empty
@@ -1182,25 +1267,33 @@ def _nat_canonicalize_rows(headers: list, body_rows: list) -> tuple[list, list]:
             if m:
                 cells[2] = m.group(1)
                 cells[1] = cells[1][: m.start()].strip(" ・/")
-        for i, src_i in enumerate(date_src[:6]):
-            if "変更" in hdrs[src_i]:
-                continue
-            val = str(row[src_i] if src_i < len(row) else "") or ""
+        # Always emit 6 date cells (pad if OCR only saw Mon–Wed).
+        for slot in range(6):
+            if slot < len(date_src):
+                src_i = date_src[slot]
+                val = str(row[src_i] if src_i < len(row) else "") or ""
+            else:
+                val = ""
             cells.append(val)
         while len(cells) < len(out_hdrs):
             cells.append("")
-        # Clean
+        # Clean (JAN already recovered as digits when possible)
         for i, h in enumerate(out_hdrs):
-            cells[i] = _nat_clean_cell(h, cells[i])
-        # Blank JP bleed in date cols
+            if i == 6 and cells[i]:
+                # Don't let clean_cell drop short partials we still want visible
+                digits = re.sub(r"\D", "", cells[i])
+                cells[i] = digits if digits else _nat_clean_cell(h, cells[i])
+            else:
+                cells[i] = _nat_clean_cell(h, cells[i])
+        # Blank JP bleed in date cols — keep 1cs / 2CS
         for i in range(8, len(out_hdrs)):
             if cells[i] and _JP_CHAR.search(_nat_compact(cells[i])):
                 cells[i] = ""
         out_body.append(cells[: len(out_hdrs)])
 
-    # If OCR had no date sources, still inject empty Mon–Sat after 備考
-    if len(date_src) < 4:
-        out_hdrs, out_body = _nat_inject_missing_date_columns(out_hdrs[:8], out_body)
+    # Ensure a full week if pick found fewer than 6 sources
+    if len(date_src) < 6:
+        out_hdrs, out_body = _nat_inject_missing_date_columns(out_hdrs, out_body)
     return out_hdrs, out_body
 
 

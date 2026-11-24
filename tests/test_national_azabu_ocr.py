@@ -126,6 +126,73 @@ def test_national_injects_dates_after_bikou():
     print("test_national_injects_dates_after_bikou: PASSED")
 
 
+def test_national_keeps_jan_and_thu_fri_sat_qty():
+    """JAN + 木/金/土 must not be dropped when OCR has weekday twins or split JAN digits."""
+    # Headers: M/D + bare weekday twins would previously fill a 6-slot window
+    # with Mon..Wed only (9/21,月,9/22,火,9/23,水) and skip 木/金/土.
+    headers = [
+        "品目", "産地", "栽培区分", "規格・入数", "単価/p", "単価/CS", "JANコード", "備考",
+        "9/21", "月", "9/22", "火", "9/23", "水", "9/24", "木", "9/25", "金", "9/26", "土",
+    ]
+    # JAN split across fragments; qty on 木/金/土
+    row = [
+        "人参", "青森", "有機農産物", "400g/18p", "220", "3960",
+        "4514", "欠品なし",
+        "", "", "", "", "", "",
+        "1cs", "", "2cs", "", "1cs", "",
+    ]
+    # Place split JAN digits in col 6 and an orphan fragment before 備考 is wrong —
+    # put fragments at JAN index only as "4514" and add "811010111" in a junk col.
+    # Rebuild with explicit positions matching headers length.
+    row = [""] * len(headers)
+    row[0], row[1], row[2], row[3], row[4], row[5] = "人参", "青森", "有機農産物", "400g/18p", "220", "3960"
+    row[6] = "4514"
+    # orphan digit fragment between CS and 備考 isn't available — put second fragment
+    # by using jan cell + recover from a fake unlabeled col: simulate via canonicalize
+    # with jan header holding first part and an extra unlabeled mid col.
+    headers2 = [
+        "品目", "産地", "栽培区分", "規格・入数", "単価/p", "単価/CS", "JANコード", "811010111", "備考",
+        "9/21", "9/22", "9/23", "9/24", "9/25", "9/26",
+    ]
+    row2 = [
+        "人参", "青森", "有機農産物", "400g/18p", "220", "3960",
+        "4514", "811010111", "",
+        "", "", "", "1cs", "2cs", "1cs",
+    ]
+    out_h, out_b = eng._nat_canonicalize_rows(headers2, [row2])
+    assert len(out_h) >= 14
+    by = dict(zip(out_h, out_b[0]))
+    assert by["JANコード"] == "4514811010111"
+    # Last three date slots are 木/金/土
+    date_hdrs = [h for h in out_h if eng._nat_is_date_header(h)]
+    assert len(date_hdrs) >= 6
+    assert by[date_hdrs[3]] == "1cs"  # 木
+    assert by[date_hdrs[4]] == "2cs"  # 金
+    assert by[date_hdrs[5]] == "1cs"  # 土
+
+    # Weekday-twin headers: pick M/D only so all 6 days survive
+    headers3 = [
+        "品目", "産地", "栽培区分", "規格・入数", "単価/p", "単価/CS", "JANコード", "備考",
+        "9/21", "月", "9/22", "火", "9/23", "水", "9/24", "木", "9/25", "金", "9/26", "土",
+    ]
+    row3 = [""] * len(headers3)
+    row3[0] = "ほうれん草"
+    row3[6] = "4514811010012"
+    # qty only on 木/金/土 M/D columns (indices of 9/24,9/25,9/26)
+    row3[headers3.index("9/24")] = "1cs"
+    row3[headers3.index("9/25")] = "2cs"
+    row3[headers3.index("9/26")] = "1cs"
+    out_h3, out_b3 = eng._nat_canonicalize_rows(headers3, [row3])
+    by3 = dict(zip(out_h3, out_b3[0]))
+    assert by3["JANコード"] == "4514811010012"
+    d3 = [h for h in out_h3 if eng._nat_is_date_header(h)]
+    assert len(d3) == 6
+    assert by3[d3[3]] == "1cs"
+    assert by3[d3[4]] == "2cs"
+    assert by3[d3[5]] == "1cs"
+    print("test_national_keeps_jan_and_thu_fri_sat_qty: PASSED")
+
+
 def test_apply_client_formatting_prefers_national_rows():
     output = {"paddle": {"lines": _national_sample_lines()}, "tables": [{}], "custom_sheets": []}
     sheet = eng._extract_national_azabu_rows(output)
@@ -152,6 +219,7 @@ if __name__ == "__main__":
     test_national_helpers_category_and_blank()
     test_national_gate_isolated_from_haibukiya()
     test_national_injects_dates_after_bikou()
+    test_national_keeps_jan_and_thu_fri_sat_qty()
     test_national_sample_layout_order()
     test_apply_client_formatting_prefers_national_rows()
     print("ALL NATIONAL TESTS PASSED")

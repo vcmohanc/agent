@@ -47,6 +47,7 @@ const API_BASE = location.protocol === "file:" ? "http://localhost:8080" : "";
       if (target === 'savedJson') initSavedJsonView();
     });
   });
+
 })();
 
 // ============================================================
@@ -6906,25 +6907,50 @@ function _natEnsureWeekDateColumns(headers, bodyRows = [], isoBase = null) {
     }
   }
 
-  const dateCount = hdrs.filter(h =>
-    (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) && !/備考/.test(h) && !/変更/.test(h)
-  ).length;
-  if (dateCount >= 4) {
+  const dateIdxs = hdrs
+    .map((h, i) => ((_isDateColumn(h) || _parseWeekdayHeadingToken(h)) && !/備考/.test(h) && !/変更/.test(h)) ? i : -1)
+    .filter(i => i >= 0);
+  // Need all 6 Mon–Sat — stopping at 4 previously dropped 木/金/土.
+  if (dateIdxs.length >= 6) {
     return { headers: hdrs, rows: body, injected: false };
   }
 
-  // Insert AFTER 備考 (sample). Append at end if 備考 missing.
+  // Insert/pad AFTER 備考 (sample). Keep existing date qty values.
   let noteI = hdrs.findIndex(h => /備考/.test(h));
   const insertAt = noteI >= 0 ? noteI + 1 : hdrs.length;
   const labels = _natWeekDateLabels(isoBase, dows);
-  const newHdr = [...hdrs.slice(0, insertAt), ...labels, ...hdrs.slice(insertAt).filter(h =>
-    !_isDateColumn(h) && !_parseWeekdayHeadingToken(h)
-  )];
-  const newBody = body.map(r => {
-    const row = r.slice();
-    while (row.length < insertAt) row.push('');
-    return [...row.slice(0, insertAt), ...labels.map(() => ''), ...row.slice(insertAt)];
+  const existingLabels = dateIdxs.map(i => hdrs[i]);
+  const keepDates = existingLabels.slice(0, 6);
+  while (keepDates.length < 6) keepDates.push(labels[keepDates.length]);
+  const nonDateSuffix = hdrs.slice(insertAt).filter((h, idx) => {
+    const abs = insertAt + idx;
+    return !dateIdxs.includes(abs) && !/変更/.test(h);
   });
+  // When dates already sit after 備考, rebuild from note+1; else prepend dates after 備考.
+  const datesAlreadyAfter = dateIdxs.length && dateIdxs.every(i => i >= insertAt);
+  let newHdr;
+  let newBody;
+  if (datesAlreadyAfter || dateIdxs.length) {
+    newHdr = [...hdrs.slice(0, insertAt), ...keepDates, ...nonDateSuffix.filter(h =>
+      !_isDateColumn(h) && !_parseWeekdayHeadingToken(h)
+    )];
+    newBody = body.map(r => {
+      const row = r.slice();
+      while (row.length < hdrs.length) row.push('');
+      const prefix = row.slice(0, insertAt);
+      const dateVals = dateIdxs.slice(0, 6).map(i => row[i] ?? '');
+      while (dateVals.length < 6) dateVals.push('');
+      const suffix = hdrs.map((_, i) => i).filter(i => i >= insertAt && !dateIdxs.includes(i) && !/変更/.test(hdrs[i])).map(i => row[i] ?? '');
+      return [...prefix, ...dateVals, ...suffix];
+    });
+  } else {
+    newHdr = [...hdrs.slice(0, insertAt), ...keepDates, ...hdrs.slice(insertAt)];
+    newBody = body.map(r => {
+      const row = r.slice();
+      while (row.length < insertAt) row.push('');
+      return [...row.slice(0, insertAt), ...keepDates.map(() => ''), ...row.slice(insertAt)];
+    });
+  }
   return { headers: newHdr, rows: newBody, injected: true };
 }
 
