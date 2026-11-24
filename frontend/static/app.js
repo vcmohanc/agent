@@ -3220,10 +3220,11 @@ let _todayOcrData = null;
 function _isDateColumn(header) {
   if (!header) return false;
   const h = String(header).replace(/\s/g, '');
-  // matches 9/21月, 9/21(月), bare weekday — also allows trailing text like "変更"
+  // matches 9/21月, 9/21(月), 9/21（月）, bare weekday — also allows trailing text like "変更"
   return /\d{1,2}\/\d{1,2}[月火水木金土日]/.test(h) ||
-         /\d{1,2}\/\d{1,2}\([月火水木金土日]\)/.test(h) ||
-         /^[月火水木金土日]$/.test(h);
+         /\d{1,2}\/\d{1,2}[\(（][月火水木金土日][\)）]/.test(h) ||
+         /^[月火水木金土日]$/.test(h) ||
+         /^[\(（][月火水木金土日][\)）]/.test(h);
 }
 
 function _renderTodayOcrList(result) {
@@ -4968,7 +4969,36 @@ function _applyClientHeadingToSheet(sheet, client) {
     showToast(`${client.name_ja || client.code} has no heading columns configured`, true);
     return false;
   }
-  sheet.clientHeaders = cols.map(c => _formatHeadingWithDate(c, sheet));
+  // 灰吹屋: keep this sheet's delivery-week date/変更 headers. Client config
+  // only owns the fixed left columns — a hard-coded 10/12… week must not
+  // replace 11/9… (or blank the date labels when the template omits them).
+  if (_isHaibukiyaClient(client)) {
+    const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
+    const rowHdr = Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx].map(c => String(c || '')) : [];
+    const fixedCount = cols.findIndex(c => _parseWeekdayHeadingToken(c) || _isDateColumn(c));
+    const nFixed = fixedCount >= 0 ? fixedCount : cols.length;
+    const maxCols = Math.max(rowHdr.length, cols.length, ...(sheet.rows || []).map(r => r.length));
+    const merged = [];
+    for (let ci = 0; ci < maxCols; ci++) {
+      if (ci < nFixed && cols[ci]) {
+        merged.push(_formatHeadingWithDate(cols[ci], sheet));
+      } else if (rowHdr[ci]) {
+        merged.push(_formatHeadingWithDate(String(rowHdr[ci]), sheet));
+      } else if (cols[ci]) {
+        merged.push(_formatHeadingWithDate(cols[ci], sheet));
+      } else {
+        merged.push('');
+      }
+    }
+    while (merged.length && !merged[merged.length - 1]) merged.pop();
+    sheet.clientHeaders = merged;
+    if (!sheet.headingBaseDate) {
+      const iso = _detectSheetInitialIsoDate({ ...sheet, clientHeaders: merged, headingBaseDate: null });
+      if (iso) sheet.headingBaseDate = iso;
+    }
+  } else {
+    sheet.clientHeaders = cols.map(c => _formatHeadingWithDate(c, sheet));
+  }
   sheet.clientHeadingId = client.id;
   _markXlsDirty(true);
   _renderXlsGrid(sheet);
@@ -4991,7 +5021,12 @@ async function _refreshXlsClientsAfterEdit() {
   const sheet = _xlsSheets[_xlsActiveSheet];
   if (sheet && sheet.clientHeadingId != null) {
     const c = _xlsAllClients.find(x => String(x.id) === String(sheet.clientHeadingId));
-    if (c) sheet.clientHeaders = _parseClientHeadingCols(c).map(col => _formatHeadingWithDate(col, sheet));
+    if (c) {
+      // Re-apply via helper so 灰吹屋 keeps document-week date columns.
+      sheet.clientHeadingId = null;
+      _applyClientHeadingToSheet(sheet, c);
+      return;
+    }
   }
   _updateXlsClientBarUI();
   if (sheet) _renderXlsGrid(sheet);
@@ -5652,7 +5687,9 @@ function _resolveSheetColHeading(sheet, ci) {
   if (!sheet) return '';
   if (Array.isArray(sheet.clientHeaders) && sheet.clientHeaders.length > 0) {
     const rawClientHdr = sheet.clientHeaders[ci] != null ? String(sheet.clientHeaders[ci]).trim() : '';
-    return rawClientHdr ? _formatHeadingWithDate(rawClientHdr, sheet) : '';
+    if (rawClientHdr) return _formatHeadingWithDate(rawClientHdr, sheet);
+    // Client template may be shorter than the sheet (灰吹屋 fixed cols only) —
+    // fall through to the sheet's own header row for date/変更 columns.
   }
   const rows = sheet.rows || [];
   if (sheet.hasHeader && sheet.headerIdx >= 0 && sheet.headerIdx < rows.length) {
@@ -6542,56 +6579,36 @@ function _buildClientExtractedSheet(sheets, client) {
     }
   }
 
-  // 灰吹屋: prefer the dedicated OCR sheet and map by printed header names.
-  // Do not let short labels like 産地 steal 備考・今週の産地状況.
+  // 灰吹屋: the OCR sheet already has 品目…備考 + that week's date/変更 columns.
+  // Clone it for 発注書 — do NOT remap through a stale fixed-week client template
+  // (e.g. 10/12… onto an 11/9 sheet), which blanked A–H and scrambled dates.
   if (_isHaibukiyaClient(client)) {
-    const haiSheet = sheets.find(s => s && String(s.name || '').includes('灰吹屋')) || mainSheet;
+    const haiSheet = sheets.find(s => s && /灰吹屋\s*OCR/.test(String(s.name || '')))
+      || sheets.find(s => s && String(s.name || '').includes('灰吹屋'))
+      || mainSheet;
     const haiRows = haiSheet?.rows;
     if (Array.isArray(haiRows) && haiRows.length > 1) {
       const hdr = (haiRows[0] || []).map(c => String(c || ''));
       const normH = s => String(s || '').replace(/[　\s]+/g, '').toLowerCase();
-      const scoreHai = (cell, col) => {
-        const cn = normH(cell); const colN = normH(col);
-        if (!cn || !colN) return 0;
-        if (cn === colN) return 1;
-        if (cn.startsWith(colN) || colN.startsWith(cn)) {
-          const shorter = Math.min(cn.length, colN.length);
-          const longer = Math.max(cn.length, colN.length);
-          return shorter / longer >= 0.45 ? 0.85 : 0.2;
-        }
-        if (cn.includes(colN) || colN.includes(cn)) {
-          const shorter = Math.min(cn.length, colN.length);
-          const longer = Math.max(cn.length, colN.length);
-          return shorter / longer >= 0.45 ? 0.7 : 0.2;
-        }
-        return 0;
-      };
-      const indices = cols.map(col => {
-        let bestCi = -1; let best = 0;
-        hdr.forEach((cell, ci) => {
-          const sc = scoreHai(cell, col);
-          if (sc > best) { best = sc; bestCi = ci; }
-        });
-        return best >= 0.45 ? bestCi : -1;
-      });
-      const hasItem = indices[0] >= 0 || hdr.some(c => normH(c).includes('品目'));
-      if (hasItem) {
-        const out = [cols.slice()];
-        for (let ri = 1; ri < haiRows.length; ri++) {
-          const src = haiRows[ri] || [];
-          const row = indices.map(ci => ci >= 0 ? String(src[ci] || '') : '');
-          if (row.some(v => String(v).trim())) out.push(row);
-        }
+      const hasItem = hdr.some(c => normH(c).includes('品目'));
+      const hasOrigin = hdr.some(c => normH(c) === '産地' || normH(c).startsWith('産地'));
+      if (hasItem && hasOrigin) {
+        const body = haiRows.slice(1).map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
+        const out = [hdr.slice(), ...body.filter(r => r.some(v => String(v).trim()))];
         if (out.length > 1) {
-          return {
+          const built = {
             name: (client.name_ja || client.code || '') + ' 発注書',
             rows: out,
             hasHeader: true,
             headerIdx: 0,
             customHeaders: [],
-            clientHeaders: cols.slice(),
+            clientHeaders: hdr.slice(),
             clientHeadingId: client.id != null ? client.id : null,
+            headingBaseDate: null,
           };
+          const iso = _detectSheetInitialIsoDate(built);
+          if (iso) built.headingBaseDate = iso;
+          return built;
         }
       }
     }
@@ -8499,9 +8516,30 @@ function renderResults(res, opts = {}) {
     let _ocrCols = null, _ocrDataRows = null;
 
     // Priority 1: paddle_extracted_rows — bbox-based alignment (best for image/PDF)
+    // 灰吹屋: prefer keys from the extracted rows (document week), not a stale
+    // client template that hard-codes another calendar week.
     if (Array.isArray(res.paddle_extracted_rows) && res.paddle_extracted_rows.length > 0) {
-      const allKeys = _clientCols.length ? [..._clientCols] : [];
-      res.paddle_extracted_rows.forEach(row => { Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); }); });
+      let allKeys;
+      if (_isHaibukiyaClient(activeClient)) {
+        allKeys = [];
+        res.paddle_extracted_rows.forEach(row => {
+          Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); });
+        });
+        const fixed = _clientCols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
+        if (fixed.length) {
+          const rest = allKeys.filter(k => !fixed.includes(k));
+          allKeys = [...fixed, ...rest.filter(k => !fixed.includes(k))];
+          // Keep OCR key order when it already starts with the fixed fields
+          const ocrKeys = [];
+          res.paddle_extracted_rows.forEach(row => {
+            Object.keys(row).forEach(k => { if (!ocrKeys.includes(k)) ocrKeys.push(k); });
+          });
+          if (ocrKeys.length) allKeys = ocrKeys;
+        }
+      } else {
+        allKeys = _clientCols.length ? [..._clientCols] : [];
+        res.paddle_extracted_rows.forEach(row => { Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); }); });
+      }
       if (allKeys.length) { _ocrCols = allKeys; _ocrDataRows = res.paddle_extracted_rows.map(row => allKeys.map(k => row[k] || '')); }
     }
 

@@ -385,11 +385,37 @@ def _nc(s) -> str:
     return unicodedata.normalize("NFKC", str(s or "")).strip().lower()
 
 
+_DATE_HDR_RE = re.compile(
+    r"(\d{1,2})\s*[\/\.月\-]\s*(\d{1,2})\s*日?\s*[（(]?\s*([月火水木金土日])?[）)]?\s*(変更)?"
+)
+
+
+def _date_header_parts(text: str) -> Optional[tuple]:
+    """Return (month, day, dow, is_change) when text looks like a delivery-date header."""
+    s = _nc(text)
+    if not s:
+        return None
+    m = _DATE_HDR_RE.fullmatch(s)
+    if not m:
+        # bare （月） / （月）変更
+        m2 = re.fullmatch(r"[（(]?([月火水木金土日])[）)]?(変更)?", s)
+        if m2:
+            return (None, None, m2.group(1), bool(m2.group(2)))
+        return None
+    return (
+        int(m.group(1)),
+        int(m.group(2)),
+        m.group(3),
+        bool(m.group(4)),
+    )
+
+
 def _col_match_score(cell_text: str, col_name: str) -> float:
     """Return 0–1 similarity between a cell text and a column name.
 
     Short labels such as 産地 must not steal longer headers that merely
-    contain them (備考・今週の産地状況).
+    contain them (備考・今週の産地状況). Different calendar weeks
+    (11/9（月） vs 10/12（月）) must not match via character-set overlap.
     """
     nc = _nc(cell_text)
     ncol = _nc(col_name)
@@ -397,6 +423,20 @@ def _col_match_score(cell_text: str, col_name: str) -> float:
         return 0.0
     if nc == ncol:
         return 1.0
+
+    # Delivery-date headers: match by weekday + 変更, never by digit soup.
+    d_cell = _date_header_parts(cell_text)
+    d_col = _date_header_parts(col_name)
+    if d_cell and d_col:
+        if d_cell[3] != d_col[3]:
+            return 0.0
+        if d_cell[0] and d_col[0] and d_cell[1] and d_col[1]:
+            if d_cell[0] == d_col[0] and d_cell[1] == d_col[1]:
+                return 1.0 if (d_cell[2] or "") == (d_col[2] or "") else 0.95
+        if d_cell[2] and d_col[2] and d_cell[2] == d_col[2]:
+            return 0.9  # same weekday in a different week
+        return 0.0
+
     if ncol in nc or nc in ncol:
         shorter, longer = (ncol, nc) if len(ncol) <= len(nc) else (nc, ncol)
         # Require the shorter token to cover a meaningful share of the longer one.
@@ -406,7 +446,9 @@ def _col_match_score(cell_text: str, col_name: str) -> float:
         if ratio < 0.45:
             return 0.25
         return 0.75
-    # Character-set overlap
+    # Character-set overlap — skip when either side is a date header
+    if d_cell or d_col:
+        return 0.0
     nc_set = set(nc)
     ncol_set = set(ncol)
     overlap = len(nc_set & ncol_set)
@@ -944,6 +986,8 @@ def apply_client_ocr_formatting(
 
     # 灰吹屋 columns are 品目 / 産地 / 単価/p / 単価/cs / JAN / 備考 / dates.
     # The generic 商品コード headers shift every value one column to the left.
+    # Stamp clientHeaders from THIS sheet's week (11/9…), never a stale
+    # hard-coded client template week (10/12…).
     hai_rows = result.get("haibukiya_extracted_rows")
     if isinstance(hai_rows, list) and hai_rows and _client_is_haibukiya(client_pub):
         result["paddle_extracted_rows"] = hai_rows
@@ -953,6 +997,22 @@ def apply_client_ocr_formatting(
                 tbl["client_extracted_rows"] = hai_rows
                 tbl["client_headers"] = hai_cols
                 tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                name = str(sheet.get("name") or "")
+                if "灰吹屋" not in name:
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
 
     return result
 
@@ -1699,19 +1759,19 @@ def _migrate():
                AND keywords NOT LIKE '%ワールドデリカ%'
             """
         )
+        # Fixed fields only — delivery dates come from each sheet's OCR week
+        # (10/12… or 11/9…), not a hard-coded calendar week in the client template.
         cur.execute(
             """
             UPDATE ocr_clients
                SET header_row = 1,
-                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況, 10/12（月）, 10/12（月）変更, 10/13（火）, 10/13（火）変更, 10/14（水）, 10/14（水）変更, 10/15（木）, 10/15（木）変更, 10/16（金）, 10/16（金）変更, 10/17（土）, 10/17（土）変更'
+                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況'
              WHERE code = 'haibukiya'
                AND (
                     heading_columns IS NULL OR heading_columns = ''
                     OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-                    OR heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p, 単価/cs, JANコード, 備考・今週の産地状況'
-                    OR heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況'
-                    OR heading_columns LIKE '品目,産地,栽培区分,規格・入数,単価/p（税別）,単価/cs,JANコード,備考・今週の産地状況,10/12（月）,10/12（月）変更,（火）%'
-                    OR heading_columns LIKE '%（土）,（土）変更'
+                    OR heading_columns LIKE '品目%備考%10/%'
+                    OR heading_columns LIKE '品目%備考%（火）%'
                )
             """
         )

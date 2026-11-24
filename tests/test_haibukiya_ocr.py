@@ -196,10 +196,25 @@ def test_産地_does_not_match_備考_header():
     print("test_産地_does_not_match_備考_header: PASSED")
 
 
+def test_date_headers_match_by_weekday_not_digit_soup():
+    from backend import database as db
+    # Same weekday across weeks — soft match for remap
+    assert db._col_match_score("11/9（月）", "10/12（月）") >= 0.85
+    assert db._col_match_score("11/9（月）変更", "10/12（月）変更") >= 0.85
+    # 変更 vs qty must not collide
+    assert db._col_match_score("11/9（月）", "10/12（月）変更") < 0.3
+    assert db._col_match_score("11/9（月）変更", "10/12（月）") < 0.3
+    # Different weekdays must not match via character overlap
+    assert db._col_match_score("11/9（月）", "10/13（火）") < 0.3
+    assert db._col_match_score("11/9（月）", "11/9（月）") == 1.0
+    print("test_date_headers_match_by_weekday_not_digit_soup: PASSED")
+
+
 if __name__ == "__main__":
     test_haibukiya_columns_follow_the_printed_sheet()
     test_haibukiya_splits_when_item_and_origin_headers_are_missed()
     test_haibukiya_not_applied_to_other_clients()
     test_haibukiya_pdf_text_keeps_printed_columns()
     test_産地_does_not_match_備考_header()
+    test_date_headers_match_by_weekday_not_digit_soup()
     print("ALL HAIBUKIYA TESTS PASSED")
