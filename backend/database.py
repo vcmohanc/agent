@@ -1014,6 +1014,34 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
+    # ナショナル (separate client): 品目…JAN | Mon–Sat qty (no 変更) | 備考 last.
+    # Prefer OCR sheet headers for this week — never a stale 要望/変更 template.
+    nat_rows = result.get("national_extracted_rows")
+    if isinstance(nat_rows, list) and nat_rows and _client_is_national(client_pub):
+        result["paddle_extracted_rows"] = nat_rows
+        nat_cols = list(nat_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = nat_rows
+                tbl["client_headers"] = nat_cols
+                tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                name = str(sheet.get("name") or "")
+                if "ナショナル" not in name:
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
+
     return result
 
 
@@ -1025,6 +1053,16 @@ def _client_is_haibukiya(client: Optional[dict]) -> bool:
         for k in ("code", "name", "name_ja", "name_en")
     ).lower()
     return any(k in blob for k in ("haibukiya", "灰吹屋"))
+
+
+def _client_is_national(client: Optional[dict]) -> bool:
+    if not isinstance(client, dict):
+        return False
+    blob = " ".join(
+        str(client.get(k) or "")
+        for k in ("code", "name", "name_ja", "name_en")
+    ).lower()
+    return any(k in blob for k in ("national", "ナショナル", "national_azabu"))
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
@@ -1735,7 +1773,7 @@ def _migrate():
             UPDATE ocr_clients
                SET header_row = 1,
                    heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-             WHERE code NOT IN ('fusui_project', 'nanohana', 'wald_delica', 'haibukiya')
+             WHERE code NOT IN ('fusui_project', 'nanohana', 'wald_delica', 'haibukiya', 'national')
                AND (heading_columns IS NULL OR heading_columns = '')
             """
         )
@@ -1772,6 +1810,24 @@ def _migrate():
                     OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
                     OR heading_columns LIKE '品目%備考%10/%'
                     OR heading_columns LIKE '品目%備考%（火）%'
+               )
+            """
+        )
+        # ナショナル (separate client): fixed fields only. Dates Mon–Sat (no 変更)
+        # come from OCR. Drop stale 要望 / 変更 / week-before-dates templates.
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・今週の産地状況'
+             WHERE code = 'national'
+               AND (
+                    heading_columns IS NULL OR heading_columns = ''
+                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
+                    OR heading_columns LIKE '%要望%'
+                    OR heading_columns LIKE '%変更%'
+                    OR heading_columns LIKE '品目%備考%9/%'
+                    OR heading_columns LIKE '品目%備考%10/%'
                )
             """
         )

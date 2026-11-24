@@ -986,21 +986,60 @@ def _is_national_client(client_data: Optional[dict]) -> bool:
     return any(k in code or k in name for k in ("national", "ナショナル", "national_azabu"))
 
 
+def _nat_compact(s: str) -> str:
+    return unicodedata.normalize("NFKC", str(s or "")).replace(" ", "").replace("\u3000", "")
+
+
+def _nat_is_category(name: str) -> bool:
+    n = str(name or "").strip()
+    if not n:
+        return False
+    return n.endswith("類") or n.startswith("【") or n.startswith("▼") or "ご確認" in n
+
+
+def _nat_date_blank(v: str) -> bool:
+    """Empty qty. '1cs' / '2CS' are real National order tokens — not blank."""
+    s = str(v or "").strip()
+    return s in ("", "0", "-", "変更", "休止")
+
+
+def _nat_clean_cell(header: str, value: str) -> str:
+    v = str(value or "").strip()
+    if not v:
+        return ""
+    h = _nat_compact(header).lower()
+    if "jan" in h:
+        digits = re.sub(r"\D", "", v)
+        return digits if len(digits) >= 8 else v
+    if "単価" in header or "価格" in header or "金額" in header:
+        return v.replace(",", "").replace("，", "")
+    return v
+
+
+def _nat_is_date_header(text: str) -> bool:
+    t = _nat_compact(text)
+    if not t:
+        return False
+    if re.search(r"\d{1,2}[/\.月]\d{1,2}", t):
+        return True
+    if re.fullmatch(r"[（(]?[月火水木金土日][）)]?", t):
+        return True
+    if t in ("月", "火", "水", "木", "金", "土", "日"):
+        return True
+    return False
+
+
 def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     """Extract ナショナル麻布 order rows from PaddleOCR lines.
 
-    The ナショナル order sheet is printed in a 2-column layout: two sets of
-    products appear side by side on the page.  _bboxToTable merges both columns
-    into one wide row (same y-level), causing a right-side product name to land
-    in what should be a date/quantity column.
+    Separate client from 灰吹屋. National printed layout:
+      品目 | 産地 | 栽培区分 | 規格・入数 | 単価/p | 単価/CS | JAN
+      | Mon…Sat qty (one col per day — no 変更 twin) | 備考
 
-    This extractor:
-      1. Groups PaddleOCR lines into rows using y-band clustering.
-      2. Locates the header row (must contain 品目 or JANコード).
-      3. Assigns each OCR item to its column index via x-position boundaries.
-      4. Skips rows where any date/quantity column (cols 6 … n-2) contains a
-         Japanese character — the reliable signal that a right-side product name
-         bled into that cell.
+    Same OCR behaviors as Haibukiya (clean JAN/prices, skip bleed), adapted
+    to National's column order. The sheet is a 2-column page layout; generic
+    bbox merges can put a right-side product name into a date cell — blank
+    those JP-contaminated qty cells only.
     """
     lines = output.get("paddle", {}).get("lines", [])
     if not lines:
@@ -1010,7 +1049,6 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     if not rows:
         return None
 
-    # Find header row: must contain 品目 and/or JANコード
     header_idx = -1
     for i, row in enumerate(rows):
         texts = " ".join(item["text"] for item in row)
@@ -1026,9 +1064,6 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     if n_cols < 6:
         return None
 
-    # Build column boundaries from header LEFT-edge x-positions.
-    # Using left edges (not centers) gives tighter, more accurate boundaries
-    # for narrow adjacent columns such as 単価/p and 単価/CS.
     col_xls = [item.get("xl", item["x"]) for item in header_items]
     bounds: list = []
     for i in range(len(col_xls) - 1):
@@ -1041,17 +1076,23 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
                 return i
         return len(bounds) - 1
 
-    # Date/quantity columns: everything after JANコード column up to but excluding
-    # the last column (備考).  Find JANコード column index dynamically from the
-    # header; fall back to column 7 (the 14-column layout default).
+    headers = [str(item["text"] or "").strip() for item in header_items]
     jan_col_idx = next(
-        (i for i, item in enumerate(header_items) if "jan" in item["text"].lower()),
+        (i for i, h in enumerate(headers) if "jan" in h.lower()),
         -1,
     )
-    qty_col_start = (jan_col_idx + 1) if jan_col_idx >= 0 else min(7, n_cols - 2)
-    qty_col_end   = n_cols - 1
+    note_col_idx = next(
+        (i for i, h in enumerate(headers) if "備考" in h),
+        n_cols - 1,
+    )
+    # Date/qty columns sit after JAN and before 備考 (National: no 変更 twins).
+    qty_col_start = (jan_col_idx + 1) if jan_col_idx >= 0 else min(7, max(0, note_col_idx))
+    qty_col_end = note_col_idx if note_col_idx > qty_col_start else n_cols - 1
+    date_idxs = list(range(qty_col_start, qty_col_end))
+    if not date_idxs:
+        date_idxs = [i for i, h in enumerate(headers) if _nat_is_date_header(h)]
 
-    sheet_rows = [[item["text"] for item in header_items]]
+    sheet_rows = [headers]
 
     for row in rows[header_idx + 1:]:
         cells = [""] * n_cols
@@ -1061,16 +1102,15 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
                 t = item["text"].strip()
                 cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
 
-        # Completely empty rows → skip
         if not any(c.strip() for c in cells):
             continue
 
-        # Date/qty cells that contain Japanese text are contamination from an
-        # adjacent product name in the 2-column layout → blank that cell only,
-        # preserving the left-side product detail columns (品目, 産地, etc.)
-        for ci in range(qty_col_start, qty_col_end):
-            if cells[ci] and _JP_CHAR.search(cells[ci]):
+        for ci in date_idxs:
+            if cells[ci] and _JP_CHAR.search(_nat_compact(cells[ci])):
                 cells[ci] = ""
+
+        for i, h in enumerate(headers):
+            cells[i] = _nat_clean_cell(h, cells[i])
 
         sheet_rows.append(cells)
 
@@ -1078,12 +1118,18 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
         return None
 
     logger.info("ナショナル麻布 OCR: extracted %d data rows with %d columns", len(sheet_rows) - 1, n_cols)
-    return {
-        "name":      "ナショナル麻布 OCR",
-        "rows":      sheet_rows,
+    sheet = {
+        "name": "ナショナル麻布 OCR",
+        "rows": sheet_rows,
         "hasHeader": True,
         "headerIdx": 0,
+        "clientHeaders": list(headers),
     }
+    output["national_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in sheet_rows[1:]
+    ]
+    return sheet
 
 
 # ---------------------------------------------------------------------------
