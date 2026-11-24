@@ -1486,6 +1486,12 @@ def _extract_wald_by_date_column(lines: list, image_path: str = "") -> Optional[
         if day and day in seen_dates:
             row[0] = seen_dates[day]
 
+    # Remove rows where all meaningful fields are empty/whitespace (blank form rows).
+    sheet_rows = [sheet_rows[0]] + [
+        r for r in sheet_rows[1:]
+        if r[1].strip() or r[2].strip() or r[4].strip()
+    ]
+
     if len(sheet_rows) <= 1:
         return None
     logger.info("ワルドデリカ OCR: extracted %d data rows from the date column", len(sheet_rows) - 1)
@@ -1592,6 +1598,12 @@ def _extract_wald_delica_rows(output: dict) -> Optional[dict]:
             continue
 
         sheet_rows.append([current_date, name, qty, unit, note])
+
+    # Remove rows where all meaningful fields are empty/whitespace (blank form rows).
+    sheet_rows = [sheet_rows[0]] + [
+        r for r in sheet_rows[1:]
+        if r[1].strip() or r[2].strip() or r[4].strip()
+    ]
 
     if len(sheet_rows) <= 1:
         return None
