@@ -163,6 +163,11 @@ def test_haibukiya_pdf_text_keeps_printed_columns():
     assert headers[:8] == [
         "品目", "産地", "栽培区分", "規格・入数", "単価/p（税別）", "単価/cs", "JANコード", "備考・今週の産地状況",
     ]
+    assert "10/12（月）" in headers
+    assert "10/12（月）変更" in headers
+    assert "10/17（土）" in headers
+    assert "10/17（土）変更" in headers
+    assert "10/24" not in "".join(headers)
     body = {row[0]: dict(zip(headers, row)) for row in sheet["rows"][1:] if row and row[0]}
     assert "葉物類" in body
     assert "葉菜類" in body

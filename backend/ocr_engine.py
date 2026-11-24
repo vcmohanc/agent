@@ -1877,17 +1877,21 @@ def _hai_vertical_rules_pdf(pdf_path: str) -> list:
     return _hai_cluster_rule_xs(repeated, merge=2.0)
 
 
-def _hai_grid_span(xc: float, rules: list, is_date: bool):
+def _hai_grid_span(xc: float, rules: list, is_date: bool, change_cell: bool = False):
     """The printed cell for one header.
 
     A delivery date is two narrow cells: the quantity, then 変更.
-    The date label sits on the line between them, so the quantity is the
-    cell immediately to the left of that line.
+    The date label sits on the line between them — quantity left, 変更 right.
     """
     if not rules:
         return None
     if is_date:
         nearest = min(rules, key=lambda rule: abs(rule - xc))
+        if change_cell:
+            rights = [rule for rule in rules if rule > nearest + 8]
+            if not rights:
+                return None
+            return nearest + 3.0, rights[0] - 3.0
         lefts = [rule for rule in rules if rule < nearest - 8]
         if not lefts:
             return None
@@ -2098,52 +2102,80 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
     if len(date_headers) < 2 and len(anchors) < 4:
         return None
 
-    # Printed order on the left, then the delivery dates. Do not sort dates back into 規格.
+    rules = _hai_vertical_rules(page)
+    if len(rules) < 8 and pdf_path:
+        rules = _hai_vertical_rules_pdf(pdf_path)
+    # Pair 数量 + 変更 only when the vector/image grid is dense enough to place both.
+    pair_change_cols = len(rules) >= 14 and len(date_headers) >= 2
+
+    # Printed order on the left, then delivery dates (and 変更 when the grid supports it).
     ordered = [(anchors[key], key) for key in _HAI_FIXED if key in anchors]
     ordered.sort(key=lambda pair: pair[0])
+    # Each entry: (xc, key, xl?, is_change?)
+    date_ordered: list = []
     for date in date_headers:
-        # xl is the column start. The quantity sits to the right of the date label,
-        # so the next date's left edge is the boundary, not the midpoint of the labels.
-        ordered.append((date["xc"], date["label"], date["xl"]))
+        # Keep the same xc for qty and 変更 — _hai_grid_span picks left vs right of that rule.
+        date_ordered.append((date["xc"], date["label"], date["xl"], False))
+        if pair_change_cols:
+            date_ordered.append((date["xc"], date["label"], date["xl"], True))
+    ordered.extend(date_ordered)
     if len(ordered) < 4:
         return None
 
     edges = [float("-inf")]
     for i in range(len(ordered) - 1):
         nxt = ordered[i + 1]
-        if len(nxt) >= 3:
+        cur = ordered[i]
+        # Twin qty/変更 share the same date label — split at the date rule, not midpoint.
+        if (
+            len(cur) >= 4 and len(nxt) >= 4
+            and cur[1] == nxt[1]
+            and (not cur[3]) and nxt[3]
+        ):
+            edges.append(float(cur[0]))
+        elif len(nxt) >= 3 and nxt[2] is not None and not (len(nxt) >= 4 and nxt[3]):
             edges.append(float(nxt[2]) - 6.0)
         else:
             edges.append((ordered[i][0] + nxt[0]) / 2.0)
     edges.append(float("inf"))
-    keys = [item[1] for item in ordered]
-    rules = _hai_vertical_rules(page)
-    if len(rules) < 8 and pdf_path:
-        rules = _hai_vertical_rules_pdf(pdf_path)
+    keys = []
+    change_flags = []
+    for item in ordered:
+        is_change = len(item) >= 4 and bool(item[3])
+        change_flags.append(is_change)
+        keys.append(f"{item[1]}変更" if is_change else item[1])
     spans = []
     for i, key in enumerate(keys):
-        span = _hai_grid_span(ordered[i][0], rules, key not in _HAI_FIXED) if len(rules) >= 8 else None
+        is_date_col = key not in _HAI_FIXED
+        span = None
+        if len(rules) >= 8:
+            span = _hai_grid_span(
+                ordered[i][0],
+                rules,
+                is_date_col,
+                change_cell=bool(change_flags[i]) if is_date_col else False,
+            )
         if not span:
             x0 = ordered[i][0] - 40 if edges[i] == float("-inf") else edges[i]
             x1 = ordered[-1][0] + 40 if edges[i + 1] == float("inf") else edges[i + 1]
             span = (x0, x1)
         spans.append(span)
 
-    def _column(xc: float) -> str:
-        for i, key in enumerate(keys):
+    def _column_index(xc: float) -> int:
+        for i, _key in enumerate(keys):
             if spans[i][0] <= xc < spans[i][1]:
-                return key
-        best = min(range(len(keys)), key=lambda i: min(abs(xc - spans[i][0]), abs(xc - spans[i][1])))
-        return keys[best]
+                return i
+        return min(range(len(keys)), key=lambda i: min(abs(xc - spans[i][0]), abs(xc - spans[i][1])))
 
     weekdays = [it for it in header_band if _hai_weekday(it["text"])]
     headers = []
-    for key in keys:
+    for i, key in enumerate(keys):
         if key in _HAI_FIXED:
             headers.append(key)
             continue
+        base_label = key[:-2] if change_flags[i] and key.endswith("変更") else key
         weekday = ""
-        xc = next(item[0] for item in ordered if item[1] == key)
+        xc = ordered[i][0]
         nearest = None
         for it in weekdays:
             dist = abs(it["xc"] - xc)
@@ -2151,10 +2183,11 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
                 nearest = (dist, _hai_weekday(it["text"]))
         pitch = 80.0
         if len(date_headers) >= 2:
-            pitch = min(abs(date_headers[i + 1]["xc"] - date_headers[i]["xc"]) for i in range(len(date_headers) - 1))
+            pitch = min(abs(date_headers[j + 1]["xc"] - date_headers[j]["xc"]) for j in range(len(date_headers) - 1))
         if nearest and nearest[0] <= pitch * 0.45:
             weekday = nearest[1]
-        headers.append(f"{key}（{weekday}）" if weekday else key)
+        labeled = f"{base_label}（{weekday}）" if weekday else base_label
+        headers.append(f"{labeled}変更" if change_flags[i] else labeled)
 
     # Do not let 変更 / first category banner (葉物類) inflate header_bottom —
     # 変更 shares a row with 葉物類 and must not push that category into the header.
@@ -2194,11 +2227,7 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
             # Sub-header 「変更」 under each date is not an order quantity.
             if text == "変更" or _hai_compact(text) == "変更":
                 continue
-            key = _column(it["xc"])
-            # Header labels are stored under the fixed name; date labels may include the weekday.
-            if key not in cells:
-                match = next((h for h in headers if h == key or h.startswith(key + "（")), "")
-                key = match
+            key = headers[_column_index(it["xc"])]
             if key in cells:
                 cells[key].append(text)
         record = []

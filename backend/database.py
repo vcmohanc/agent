@@ -1703,12 +1703,15 @@ def _migrate():
             """
             UPDATE ocr_clients
                SET header_row = 1,
-                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況'
+                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況, 10/12（月）, 10/12（月）変更, 10/13（火）, 10/13（火）変更, 10/14（水）, 10/14（水）変更, 10/15（木）, 10/15（木）変更, 10/16（金）, 10/16（金）変更, 10/17（土）, 10/17（土）変更'
              WHERE code = 'haibukiya'
                AND (
                     heading_columns IS NULL OR heading_columns = ''
                     OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
                     OR heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p, 単価/cs, JANコード, 備考・今週の産地状況'
+                    OR heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況'
+                    OR heading_columns LIKE '品目,産地,栽培区分,規格・入数,単価/p（税別）,単価/cs,JANコード,備考・今週の産地状況,10/12（月）,10/12（月）変更,（火）%'
+                    OR heading_columns LIKE '%（土）,（土）変更'
                )
             """
         )

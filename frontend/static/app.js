@@ -5528,10 +5528,14 @@ function _formatHeadingWithDate(raw, sheet, resultOverride = null) {
   if (!str) return '';
   const parsed = _parseWeekdayHeadingToken(str);
   if (!parsed) return str;
-  const dowMap = _extractSheetWeekdayDates(sheet, resultOverride);
-  let dateStr = dowMap[parsed.dow] || '';
-  if (!dateStr && parsed.month && parsed.day && parsed.month >= 1 && parsed.month <= 12 && parsed.day >= 1 && parsed.day <= 31) {
+  // Prefer an explicit M/D already in the heading over a recomputed weekday map
+  // (bare 「（土）」 must not jump to the next week's Saturday).
+  let dateStr = '';
+  if (parsed.month && parsed.day && parsed.month >= 1 && parsed.month <= 12 && parsed.day >= 1 && parsed.day <= 31) {
     dateStr = `${parsed.month}/${parsed.day}`;
+  } else {
+    const dowMap = _extractSheetWeekdayDates(sheet, resultOverride);
+    dateStr = dowMap[parsed.dow] || '';
   }
   if (!dateStr) return str;
   return `${dateStr} (${parsed.dow})${parsed.extra ? ' ' + parsed.extra : ''}`;
