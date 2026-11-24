@@ -6538,10 +6538,87 @@ function _buildClientExtractedSheet(sheets, client) {
     }
   }
 
+  // 灰吹屋: prefer the dedicated OCR sheet and map by printed header names.
+  // Do not let short labels like 産地 steal 備考・今週の産地状況.
+  if (_isHaibukiyaClient(client)) {
+    const haiSheet = sheets.find(s => s && String(s.name || '').includes('灰吹屋')) || mainSheet;
+    const haiRows = haiSheet?.rows;
+    if (Array.isArray(haiRows) && haiRows.length > 1) {
+      const hdr = (haiRows[0] || []).map(c => String(c || ''));
+      const normH = s => String(s || '').replace(/[　\s]+/g, '').toLowerCase();
+      const scoreHai = (cell, col) => {
+        const cn = normH(cell); const colN = normH(col);
+        if (!cn || !colN) return 0;
+        if (cn === colN) return 1;
+        if (cn.startsWith(colN) || colN.startsWith(cn)) {
+          const shorter = Math.min(cn.length, colN.length);
+          const longer = Math.max(cn.length, colN.length);
+          return shorter / longer >= 0.45 ? 0.85 : 0.2;
+        }
+        if (cn.includes(colN) || colN.includes(cn)) {
+          const shorter = Math.min(cn.length, colN.length);
+          const longer = Math.max(cn.length, colN.length);
+          return shorter / longer >= 0.45 ? 0.7 : 0.2;
+        }
+        return 0;
+      };
+      const indices = cols.map(col => {
+        let bestCi = -1; let best = 0;
+        hdr.forEach((cell, ci) => {
+          const sc = scoreHai(cell, col);
+          if (sc > best) { best = sc; bestCi = ci; }
+        });
+        return best >= 0.45 ? bestCi : -1;
+      });
+      const hasItem = indices[0] >= 0 || hdr.some(c => normH(c).includes('品目'));
+      if (hasItem) {
+        const out = [cols.slice()];
+        for (let ri = 1; ri < haiRows.length; ri++) {
+          const src = haiRows[ri] || [];
+          const row = indices.map(ci => ci >= 0 ? String(src[ci] || '') : '');
+          if (row.some(v => String(v).trim())) out.push(row);
+        }
+        if (out.length > 1) {
+          return {
+            name: (client.name_ja || client.code || '') + ' 発注書',
+            rows: out,
+            hasHeader: true,
+            headerIdx: 0,
+            customHeaders: [],
+            clientHeaders: cols.slice(),
+            clientHeadingId: client.id != null ? client.id : null,
+          };
+        }
+      }
+    }
+  }
+
   const rows = mainSheet.rows;
   const headerRowHint = Math.max(0, (parseInt(client.header_row, 10) || 1) - 1);
 
   const norm = s => String(s || '').replace(/[　\s]+/g, '').toLowerCase();
+
+  const _headerCellScore = (cell, col) => {
+    const cn = norm(cell); const colN = norm(col);
+    if (!cn || !colN) return 0;
+    if (cn === colN) return 1.0;
+    if (cn.includes(colN) || colN.includes(cn)) {
+      const shorter = Math.min(cn.length, colN.length);
+      const longer = Math.max(cn.length, colN.length);
+      // 産地 must not match 備考・今週の産地状況
+      if (shorter <= 2 && cn !== colN && !cn.startsWith(colN) && !colN.startsWith(cn)
+          && !cn.endsWith(colN) && !colN.endsWith(cn)) return 0;
+      if (shorter / longer < 0.45) return 0.25;
+      return 0.7;
+    }
+    const minLen = Math.min(cn.length, colN.length);
+    if (minLen > 1) {
+      let common = 0;
+      for (let i = 0; i < minLen; i++) { if (cn[i] === colN[i]) common++; }
+      return (common / Math.max(cn.length, colN.length)) * 0.5;
+    }
+    return 0;
+  };
 
   const findHeaderRow = () => {
     let bestIdx = -1;
@@ -6550,8 +6627,7 @@ function _buildClientExtractedSheet(sheets, client) {
       for (let ri = start; ri < end; ri++) {
         let matches = 0;
         cols.forEach(col => {
-          const colN = norm(col);
-          if (rows[ri].some(cell => { const cn = norm(cell); return cn && (cn.includes(colN) || colN.includes(cn)); })) matches++;
+          if (rows[ri].some(cell => _headerCellScore(cell, col) >= 0.45)) matches++;
         });
         const score = matches / cols.length;
         if (score > bestScore) { bestScore = score; bestIdx = ri; }
@@ -6567,25 +6643,12 @@ function _buildClientExtractedSheet(sheets, client) {
 
   const hdrRow = rows[hdrIdx].map(c => String(c || ''));
   const colIndices = cols.map(clientCol => {
-    const colN = norm(clientCol);
     let bestCi = -1; let bestScore = 0;
     hdrRow.forEach((cell, ci) => {
-      const cn = norm(cell);
-      if (!cn) return;
-      let score = 0;
-      if (cn === colN) score = 1.0;
-      else if (cn.includes(colN) || colN.includes(cn)) score = 0.7;
-      else {
-        const minLen = Math.min(cn.length, colN.length);
-        if (minLen > 1) {
-          let common = 0;
-          for (let i = 0; i < minLen; i++) { if (cn[i] === colN[i]) common++; }
-          score = (common / Math.max(cn.length, colN.length)) * 0.5;
-        }
-      }
+      const score = _headerCellScore(cell, clientCol);
       if (score > bestScore) { bestScore = score; bestCi = ci; }
     });
-    return bestScore >= 0.3 ? bestCi : -1;
+    return bestScore >= 0.45 ? bestCi : -1;
   });
 
   // Parse skip patterns: "pattern" (any col) or "col_name:pattern" (specific col)

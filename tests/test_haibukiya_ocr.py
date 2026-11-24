@@ -149,8 +149,52 @@ def test_haibukiya_not_applied_to_other_clients():
     print("test_haibukiya_not_applied_to_other_clients: PASSED")
 
 
+def test_haibukiya_pdf_text_keeps_printed_columns():
+    """Native PDF words + vector grid land in 品目/産地/… not mashed into 規格."""
+    pdf = ROOT / "uploads" / "cc2cb9b3-a6c2-458d-9760-fe117e4bcb92.pdf"
+    if not pdf.exists():
+        print("test_haibukiya_pdf_text_keeps_printed_columns: SKIPPED (sample PDF missing)")
+        return
+    lines = eng._hai_lines_from_pdf(str(pdf))
+    assert len(lines) > 50
+    sheet = eng._extract_haibukiya_rows(lines, "", pdf_path=str(pdf))
+    assert sheet is not None
+    headers = sheet["rows"][0]
+    assert headers[:8] == [
+        "品目", "産地", "栽培区分", "規格・入数", "単価/p（税別）", "単価/cs", "JANコード", "備考・今週の産地状況",
+    ]
+    body = {row[0]: dict(zip(headers, row)) for row in sheet["rows"][1:] if row and row[0]}
+    assert "葉物類" in body
+    assert "葉菜類" in body
+    assert "大葉" in body
+    spinach = body["ほうれん草"]
+    assert spinach["産地"] == "千葉・群馬"
+    assert spinach["栽培区分"] == "有機農産物"
+    assert "200" in spinach["規格・入数"]
+    assert spinach["単価/p（税別）"] == "195"
+    assert spinach["単価/cs"] == "975"
+    assert spinach["JANコード"] == "4514811010012"
+    assert "休止" in spinach["備考・今週の産地状況"]
+    big = body["ベビーリーフ（大パック）"]
+    assert big["産地"] == "千葉"
+    assert big["JANコード"] == "4514811013785"
+    assert "同上" in big["備考・今週の産地状況"]
+    assert body["大葉"]["品目"] == "大葉"
+    print("test_haibukiya_pdf_text_keeps_printed_columns: PASSED")
+
+
+def test_産地_does_not_match_備考_header():
+    from backend import database as db
+    assert db._col_match_score("備考・今週の産地状況", "産地") < 0.3
+    assert db._col_match_score("産地", "産地") == 1.0
+    assert db._col_match_score("備考・今週の産地状況", "備考・今週の産地状況") == 1.0
+    print("test_産地_does_not_match_備考_header: PASSED")
+
+
 if __name__ == "__main__":
     test_haibukiya_columns_follow_the_printed_sheet()
     test_haibukiya_splits_when_item_and_origin_headers_are_missed()
     test_haibukiya_not_applied_to_other_clients()
+    test_haibukiya_pdf_text_keeps_printed_columns()
+    test_産地_does_not_match_備考_header()
     print("ALL HAIBUKIYA TESTS PASSED")

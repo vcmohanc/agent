@@ -686,8 +686,10 @@ def process_pdf(file_path: str, engines: str = "all", client_data: Optional[dict
         if national_sheet:
             output.setdefault("custom_sheets", []).insert(0, national_sheet)
 
+    output["_hai_pdf"] = file_path
     _attach_wald_delica_sheet(output, client_data)
     _attach_haibukiya_sheet(output, client_data)
+    output.pop("_hai_pdf", None)
     kept_image = output.pop("_wald_image", None)
     if kept_image and os.path.basename(str(kept_image)).startswith("wald_"):
         try:
@@ -1803,6 +1805,20 @@ def _hai_items(lines: list) -> list:
     return items
 
 
+def _hai_cluster_rule_xs(xs: list, merge: float = 3.0) -> list:
+    """Merge nearby vertical-rule X positions into one column boundary each."""
+    if not xs:
+        return []
+    xs = sorted(float(x) for x in xs)
+    groups: list = [[xs[0]]]
+    for x in xs[1:]:
+        if x - groups[-1][-1] > merge:
+            groups.append([x])
+        else:
+            groups[-1].append(x)
+    return [float(sum(g) / len(g)) for g in groups]
+
+
 def _hai_vertical_rules(page) -> list:
     """X positions of the vertical rules that separate the printed columns."""
     if page is None:
@@ -1813,13 +1829,52 @@ def _hai_vertical_rules(page) -> list:
         return []
     frac = (band < 80).mean(axis=0)
     xs = np.where(frac > 0.45)[0]
-    groups: list = []
-    for x in xs.tolist():
-        if not groups or x - groups[-1][-1] > 3:
-            groups.append([x])
-        else:
-            groups[-1].append(x)
-    return [float(sum(g) / len(g)) for g in groups]
+    return _hai_cluster_rule_xs(xs.tolist(), merge=3.0)
+
+
+def _hai_vertical_rules_pdf(pdf_path: str) -> list:
+    """Vertical rules from the PDF's vector grid (more accurate than OCR image)."""
+    if not pdf_path or not str(pdf_path).lower().endswith(".pdf"):
+        return []
+    try:
+        try:
+            import pymupdf as fitz
+        except ImportError:
+            import fitz  # type: ignore
+    except ImportError:
+        return []
+    xs: list = []
+    doc = None
+    try:
+        doc = fitz.open(pdf_path)
+        page = doc[0]
+        for path in page.get_drawings() or []:
+            for item in path.get("items") or []:
+                kind = item[0] if item else None
+                if kind == "l" and len(item) >= 3:
+                    p1, p2 = item[1], item[2]
+                    if abs(float(p1.x) - float(p2.x)) < 1.0:
+                        xs.append(float(p1.x))
+                elif kind == "re" and len(item) >= 2:
+                    # Cell borders are short (~one row tall); keep every vertical edge.
+                    rect = item[1]
+                    xs.append(float(rect.x0))
+                    xs.append(float(rect.x1))
+    except Exception:
+        return []
+    finally:
+        if doc is not None:
+            try:
+                doc.close()
+            except Exception:
+                pass
+    if not xs:
+        return []
+    # Keep rules that repeat across many rows (table grid).
+    from collections import Counter
+    counted = Counter(round(x, 1) for x in xs)
+    repeated = [x for x, n in counted.items() if n >= 12]
+    return _hai_cluster_rule_xs(repeated, merge=2.0)
 
 
 def _hai_grid_span(xc: float, rules: list, is_date: bool):
@@ -1933,7 +1988,7 @@ def _hai_cell_digits(page, row_y: float, x0: float, x1: float, pitch: float, max
     return "".join(digits)
 
 
-def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]:
+def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "") -> Optional[dict]:
     """Place each cell into the printed 灰吹屋 columns.
 
     The sheet is 品目 / 産地 / 栽培区分 / 規格・入数 / 単価/p / 単価/cs /
@@ -1946,7 +2001,12 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]
     page = _wald_load_gray(image_path) if image_path else None
     heights = sorted(it["h"] for it in items)
     # A wrapped 品目 (ほうれん草 / に) sits about one line below the first token.
-    tol = max(10.0, heights[len(heights) // 2] * 1.05)
+    # Native PDF glyphs are short (~6px); keep tol tight so category labels
+    # (葉菜類) do not merge into the neighbouring item row (大葉).
+    med_h = heights[len(heights) // 2]
+    tol = max(5.5, med_h * 1.25)
+    if med_h >= 12:
+        tol = max(10.0, med_h * 1.05)
 
     def _role(text: str) -> str:
         compact = _hai_compact(text)
@@ -2058,6 +2118,8 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]
     edges.append(float("inf"))
     keys = [item[1] for item in ordered]
     rules = _hai_vertical_rules(page)
+    if len(rules) < 8 and pdf_path:
+        rules = _hai_vertical_rules_pdf(pdf_path)
     spans = []
     for i, key in enumerate(keys):
         span = _hai_grid_span(ordered[i][0], rules, key not in _HAI_FIXED) if len(rules) >= 8 else None
@@ -2094,7 +2156,18 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]
             weekday = nearest[1]
         headers.append(f"{key}（{weekday}）" if weekday else key)
 
-    header_bottom = max(it["y"] for it in header_band) if header_band else header_y
+    # Do not let 変更 / first category banner (葉物類) inflate header_bottom —
+    # 変更 shares a row with 葉物類 and must not push that category into the header.
+    header_bottom_items = [
+        it for it in header_band
+        if _role(it["text"])
+        or _hai_date_label(it["text"])
+        or _hai_weekday(it["text"])
+        or "単価" in _hai_compact(it["text"])
+        or _hai_compact(it["text"]).upper() in ("CS", "P", "/CS", "/P", "税別")
+        or "税別" in _hai_compact(it["text"])
+    ]
+    header_bottom = max(it["y"] for it in header_bottom_items) if header_bottom_items else header_y
     body = [it for it in items if it["y"] > header_bottom + tol * 0.35]
     body.sort(key=lambda it: (it["y"], it["xc"]))
     rows: list = []
@@ -2117,13 +2190,17 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]
     for row in rows:
         cells = {key: [] for key in headers}
         for it in sorted(row, key=lambda item: item["xc"]):
+            text = it["text"].strip()
+            # Sub-header 「変更」 under each date is not an order quantity.
+            if text == "変更" or _hai_compact(text) == "変更":
+                continue
             key = _column(it["xc"])
             # Header labels are stored under the fixed name; date labels may include the weekday.
             if key not in cells:
                 match = next((h for h in headers if h == key or h.startswith(key + "（")), "")
                 key = match
             if key in cells:
-                cells[key].append(it["text"].strip())
+                cells[key].append(text)
         record = []
         for header in headers:
             parts = [p for p in cells[header] if p]
@@ -2163,16 +2240,23 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]
         if record[0] in ("品目", "品名") or (len("".join(record)) <= 2 and not record[0]):
             continue
         # A wrapped product name is a short second line with no price or spec of its own.
+        # Category banners (葉菜類 / 根菜類 / …) must stay on their own row.
         name_i = headers.index("品目") if "品目" in headers else 0
         spec_i = headers.index("規格・入数") if "規格・入数" in headers else -1
         price_i = [i for i, h in enumerate(headers) if h in (_HAI_PRICE, "単価/cs")]
         name = record[name_i]
         has_price = any(record[i] for i in price_i)
         has_spec = spec_i >= 0 and bool(record[spec_i])
+        is_category = bool(name) and (
+            name.endswith("類")
+            or "イタリア" in name
+            or name in ("葉物類", "葉菜類", "葉茎類", "根菜類", "果物類")
+        )
         if (
             sheet_rows[-1:]
             and sheet_rows[-1][0] != headers[0]
             and len(name) <= 3
+            and not is_category
             and not has_price
             and not has_spec
             and not any(record[i] for i, h in enumerate(headers) if h.startswith("10/") or "備考" in h)
@@ -2192,12 +2276,74 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "") -> Optional[dict]
     }
 
 
+def _hai_lines_from_pdf(pdf_path: str) -> list:
+    """Native PDF words as paddle-shaped lines. Prefer this over OCR for text PDFs."""
+    if not pdf_path or not str(pdf_path).lower().endswith(".pdf"):
+        return []
+    try:
+        try:
+            import pymupdf as fitz
+        except ImportError:
+            import fitz  # type: ignore
+    except ImportError:
+        return []
+    try:
+        doc = fitz.open(pdf_path)
+    except Exception:
+        return []
+    try:
+        if doc.page_count < 1:
+            return []
+        page = doc[0]
+        words = page.get_text("words") or []
+    except Exception:
+        return []
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    lines = []
+    for w in words:
+        if len(w) < 5:
+            continue
+        x0, y0, x1, y1, text = w[0], w[1], w[2], w[3], str(w[4] or "").strip()
+        if not text:
+            continue
+        # Merge the split header 「産」「地」 into one token so role detection sees 産地.
+        if lines and text == "地":
+            prev = lines[-1]
+            prev_text = str(prev.get("text") or "")
+            prev_bb = prev.get("bbox") or []
+            if prev_text == "産" and prev_bb and abs(prev_bb[0][1] - y0) <= 3 and x0 - prev_bb[1][0] < 25:
+                lines[-1] = {
+                    "text": "産地",
+                    "confidence": 1.0,
+                    "bbox": [prev_bb[0], [x1, y0], [x1, y1], [x0, y1]],
+                }
+                continue
+        lines.append({
+            "text": text,
+            "confidence": 1.0,
+            "bbox": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        })
+    return lines
+
+
 def _attach_haibukiya_sheet(output: dict, client_data: Optional[dict]) -> None:
     text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
     if not _should_extract_haibukiya(client_data, text):
         return
     lines = (output.get("paddle") or {}).get("lines") or []
-    sheet = _extract_haibukiya_rows(lines, str(output.get("_wald_image") or ""))
+    image_path = str(output.get("_wald_image") or "")
+    pdf_path = str(output.get("_hai_pdf") or "")
+    sheet = None
+    pdf_lines = _hai_lines_from_pdf(pdf_path)
+    if pdf_lines:
+        # Text PDFs have true column glyphs + vector grid; prefer over OCR.
+        sheet = _extract_haibukiya_rows(pdf_lines, "", pdf_path=pdf_path)
+    if not sheet and lines:
+        sheet = _extract_haibukiya_rows(lines, image_path, pdf_path=pdf_path)
     if not sheet:
         return
     output.setdefault("custom_sheets", []).insert(0, sheet)

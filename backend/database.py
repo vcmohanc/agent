@@ -386,7 +386,11 @@ def _nc(s) -> str:
 
 
 def _col_match_score(cell_text: str, col_name: str) -> float:
-    """Return 0–1 similarity between a cell text and a column name."""
+    """Return 0–1 similarity between a cell text and a column name.
+
+    Short labels such as 産地 must not steal longer headers that merely
+    contain them (備考・今週の産地状況).
+    """
     nc = _nc(cell_text)
     ncol = _nc(col_name)
     if not nc or not ncol:
@@ -394,6 +398,13 @@ def _col_match_score(cell_text: str, col_name: str) -> float:
     if nc == ncol:
         return 1.0
     if ncol in nc or nc in ncol:
+        shorter, longer = (ncol, nc) if len(ncol) <= len(nc) else (nc, ncol)
+        # Require the shorter token to cover a meaningful share of the longer one.
+        if len(shorter) <= 2 and shorter not in (longer[: len(shorter)], longer[-len(shorter) :]):
+            return 0.0
+        ratio = len(shorter) / max(len(longer), 1)
+        if ratio < 0.45:
+            return 0.25
         return 0.75
     # Character-set overlap
     nc_set = set(nc)
