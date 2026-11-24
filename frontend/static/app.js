@@ -6176,21 +6176,27 @@ function _renderXlsGrid(sheet) {
     if (/^変更$/.test(String(h || '').trim())) continue;
     if (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) _dateColIndices.push(_ci);
   }
-  // 灰吹屋 + ナショナル麻布: hide rows with no qty in any date column.
-  const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || ''));
+  const _xlsClient = (typeof _getXlsSelectedClient === 'function') ? _getXlsSelectedClient() : null;
+  const _isChibaGunmaSheet = _isChibaGunmaWeeklyClient(_xlsClient)
+    || /千葉[_・]?群馬|週間発注書/.test(String(sheet.name || ''));
+  // 灰吹屋 / ナショナル / 千葉_群馬週間発注書: hide rows with no qty in any date column.
+  const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || '')) || _isChibaGunmaSheet;
   const _shouldHideRow = (rowCells) => {
+    // 千葉_群馬: any 「箱休止」 cell → drop the whole row.
+    if (_isChibaGunmaSheet && _rowHasHakokyuushi(rowCells)) return true;
     if (_dateColIndices.length < 2) return false;
     const name0 = String(rowCells[0] ?? '').trim();
     // Skip section banners (葉物類 / 根菜類 / …) — no product / date data.
-    if (_isQtyFilterSheet && name0 && (
+    if (_isQtyFilterSheet && !_isChibaGunmaSheet && name0 && (
       name0.endsWith('類') || name0.includes('イタリア') || name0.includes('レストラン')
       || name0.includes('ご確認') || name0.includes('サンプル') || name0.includes('今後の予定')
     )) return true;
     const datesBlank = _dateColIndices.every(ci => {
       const v = String(rowCells[ci] ?? '').trim();
+      if (_isChibaGunmaSheet) return _chibaGunmaDateValueBlank(v);
       return v === '' || v === '0' || v === '-' || v === '変更';
     });
-    // 灰吹屋 / ナショナル: skip any row whose date columns are all empty.
+    // Qty-filter sheets: skip any row whose date columns are all empty.
     if (_isQtyFilterSheet) return datesBlank;
     if (!datesBlank) return false;
     // Other formats: hide only when the whole row is empty outside dates too.
@@ -6200,11 +6206,11 @@ function _renderXlsGrid(sheet) {
     });
   };
 
-  // 灰吹屋 / ナショナル: always apply empty-date / category filter.
+  // Qty-filter sheets: always apply empty-date (+ 箱休止) filter.
   // Other formats: if the filter would hide every data row, disable it so we still show something.
   const _nonHdrRows = rows.filter((_, ri) => !(hasHeader && ri === headerIdx));
   const _applyRowFilter = _isQtyFilterSheet
-    ? _dateColIndices.length >= 2
+    ? (_dateColIndices.length >= 2 || _isChibaGunmaSheet)
     : (_nonHdrRows.length > 0 && _nonHdrRows.some(r => !_shouldHideRow(r)));
 
   let visibleRowNum = 0;
@@ -6606,6 +6612,29 @@ function _isHaibukiyaClient(client) {
   if (code === 'national' || code === 'national_azabu') return true;
   const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
   return /haibukiya|灰吹屋|ナショナル/.test(blob);
+}
+
+/** 千葉_群馬週間発注書 (code: chiba santoku) — 区分/産地/品目/単位 + Mon–Sat. */
+function _isChibaGunmaWeeklyClient(client) {
+  if (!client) return false;
+  const blob = `${client.code || ''} ${client.name_ja || ''} ${client.name_en || ''}`;
+  return /千葉[_・\s]?群馬|chiba\s*santoku|chiba[_.\s-]?gunma/i.test(blob);
+}
+
+function _normSkipCellText(s) {
+  return String(s || '').replace(/[　\s]+/g, '').toLowerCase();
+}
+
+/** True when any cell is 箱休止 / 箱 休止 (OCR often drops the space). */
+function _rowHasHakokyuushi(rowCells) {
+  return (rowCells || []).some(c => _normSkipCellText(c).includes('箱休止'));
+}
+
+function _chibaGunmaDateValueBlank(v) {
+  const raw = String(v ?? '').trim();
+  if (!raw || raw === '0' || raw === '-' || raw === '変更') return true;
+  const n = _normSkipCellText(raw);
+  return n === '箱休止' || n === '休止';
 }
 
 /**
@@ -7028,6 +7057,18 @@ function _buildClientExtractedSheet(sheets, client) {
       if (!name && !qty && !note) continue;
     } else if (shouldSkipRow(outRow)) {
       continue;
+    }
+
+    // 千葉_群馬週間発注書: drop 箱休止 rows and rows with no Mon–Sat qty.
+    if (_isChibaGunmaWeeklyClient(client)) {
+      if (_rowHasHakokyuushi(outRow)) continue;
+      const dateIdxs = outHeader
+        .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
+        .filter(i => i >= 0);
+      if (dateIdxs.length >= 2) {
+        const datesBlank = dateIdxs.every(ci => _chibaGunmaDateValueBlank(outRow[ci]));
+        if (datesBlank) continue;
+      }
     }
     outRows.push(outRow);
   }
