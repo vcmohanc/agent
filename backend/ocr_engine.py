@@ -515,7 +515,6 @@ def process_image(file_path: str, engines: str = "all", client_data: Optional[di
 
     _attach_wald_delica_sheet(output, client_data)
     _attach_haibukiya_sheet(output, client_data)
-    _attach_santoku_sheet(output, client_data)
     output.pop("_wald_image", None)
 
     return output
@@ -678,7 +677,6 @@ def process_pdf(file_path: str, engines: str = "all", client_data: Optional[dict
     output["_hai_pdf"] = file_path
     _attach_wald_delica_sheet(output, client_data)
     _attach_haibukiya_sheet(output, client_data)
-    _attach_santoku_sheet(output, client_data)
     output.pop("_hai_pdf", None)
     kept_image = output.pop("_wald_image", None)
     if kept_image and os.path.basename(str(kept_image)).startswith("wald_"):
@@ -2307,165 +2305,6 @@ def _hai_lines_from_pdf(pdf_path: str) -> list:
             "bbox": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
         })
     return lines
-
-
-_SAN_FIXED = ["商品名", "産地", "規格"]
-
-
-def _is_santoku_client(client_data: Optional[dict]) -> bool:
-    if not isinstance(client_data, dict):
-        return False
-    blob = " ".join(str(client_data.get(k) or "") for k in ("code", "name", "name_ja", "name_en")).lower()
-    return any(k in blob for k in ("santoku", "三徳"))
-
-
-def _should_extract_santoku(client_data: Optional[dict], text: str) -> bool:
-    if isinstance(client_data, dict) and client_data:
-        return _is_santoku_client(client_data)
-    t = text or ""
-    return "三徳" in t or (
-        "商品名" in t and "産地" in t and "規格" in t
-        and bool(re.search(r"\d{1,2}/\d{1,2}", t))
-        and "栽培区分" not in t
-    )
-
-
-def _san_col_role(text: str) -> str:
-    c = _hai_compact(text)
-    if "商品名" in c or "品目" in c or "品名" in c:
-        return "商品名"
-    if "産地" in c:
-        return "産地"
-    if "規格" in c or "入数" in c:
-        return "規格"
-    if "総計" in c or "合計" in c:
-        return "総計"
-    return ""
-
-
-def _extract_santoku_rows(output: dict) -> Optional[dict]:
-    """Extract 商品名 / 産地 / 規格 / date-columns / 総計 from a 三徳 order form."""
-    lines = (output.get("paddle") or {}).get("lines") or []
-    items = _hai_items(lines)
-    if len(items) < 5:
-        return None
-
-    heights = sorted(it["h"] for it in items)
-    med_h = heights[len(heights) // 2]
-    tol = max(5.5, med_h * 1.25)
-    tol_header = max(20.0, tol * 1.6)
-
-    named = [(it, _san_col_role(it["text"])) for it in items]
-    named = [(it, role) for it, role in named if role]
-    dates = [it for it in items if _hai_date_label(it["text"])]
-
-    if len(named) < 1 and len(dates) < 2:
-        return None
-
-    header_y = None
-    for it, role in named:
-        if role == "商品名":
-            header_y = it["y"]
-            break
-    if header_y is None and named:
-        header_y = min(it["y"] for it, _ in named)
-    if header_y is None and dates:
-        header_y = min(it["y"] for it in dates)
-    if header_y is None:
-        return None
-
-    anchors: dict = {}
-    for it, role in named:
-        if abs(it["y"] - header_y) <= tol_header and role not in anchors:
-            anchors[role] = it["xc"]
-
-    date_headers: list = []
-    seen_xcs: list = []
-    for it in sorted(dates, key=lambda x: x["xc"]):
-        if abs(it["y"] - header_y) <= tol_header:
-            lbl = _hai_date_label(it["text"])
-            if lbl and not any(abs(it["xc"] - sx) < 10 for sx in seen_xcs):
-                date_headers.append({"xc": it["xc"], "label": lbl})
-                seen_xcs.append(it["xc"])
-
-    if not date_headers:
-        return None
-
-    ordered_cols: list = []
-    for col in _SAN_FIXED:
-        if col in anchors:
-            ordered_cols.append((anchors[col], col))
-    for dh in date_headers:
-        ordered_cols.append((dh["xc"], dh["label"]))
-    if "総計" in anchors:
-        ordered_cols.append((anchors["総計"], "総計"))
-    ordered_cols.sort(key=lambda p: p[0])
-
-    if len(ordered_cols) < 2:
-        return None
-
-    headers = [name for _, name in ordered_cols]
-    col_xs = [xc for xc, _ in ordered_cols]
-    boundaries = [(col_xs[i] + col_xs[i + 1]) / 2.0 for i in range(len(col_xs) - 1)]
-
-    def _col_idx(xc: float) -> int:
-        for i, bx in enumerate(boundaries):
-            if xc < bx:
-                return i
-        return len(col_xs) - 1
-
-    body_items = [it for it in items if it["y"] > header_y + tol_header / 2.0]
-    body_items.sort(key=lambda it: (round(it["y"] / max(1.0, med_h * 0.6)), it["xc"]))
-
-    row_groups: list = []
-    if body_items:
-        cur: list = [body_items[0]]
-        for it in body_items[1:]:
-            if abs(it["y"] - cur[0]["y"]) <= tol:
-                cur.append(it)
-            else:
-                row_groups.append(cur)
-                cur = [it]
-        row_groups.append(cur)
-
-    sheet_rows = [headers]
-    for grp in row_groups:
-        row = [""] * len(headers)
-        for it in grp:
-            ci = _col_idx(it["xc"])
-            if ci < len(row):
-                row[ci] = (row[ci] + " " + it["text"]).strip() if row[ci] else it["text"]
-        if not row[0].strip():
-            continue
-        if not any(c.strip() for c in row):
-            continue
-        sheet_rows.append(row)
-
-    if len(sheet_rows) <= 1:
-        return None
-
-    logger.info("三徳 OCR: extracted %d data rows", len(sheet_rows) - 1)
-    return {
-        "name": "三徳 OCR",
-        "rows": sheet_rows,
-        "hasHeader": True,
-        "headerIdx": 0,
-    }
-
-
-def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
-    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
-    if not _should_extract_santoku(client_data, text):
-        return
-    sheet = _extract_santoku_rows(output)
-    if not sheet:
-        return
-    output.setdefault("custom_sheets", []).insert(0, sheet)
-    headers = sheet["rows"][0]
-    output["santoku_extracted_rows"] = [
-        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
-        for row in sheet["rows"][1:]
-    ]
 
 
 def _attach_haibukiya_sheet(output: dict, client_data: Optional[dict]) -> None:
