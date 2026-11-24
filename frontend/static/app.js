@@ -4975,22 +4975,21 @@ function _applyClientHeadingToSheet(sheet, client) {
     return false;
   }
   // 灰吹屋: keep this sheet's delivery-week date/変更 headers. Client config
-  // only owns the fixed left columns — a hard-coded 10/12… week must not
-  // replace 11/9… (or blank the date labels when the template omits them).
+  // only owns the fixed left columns — never paste a second week of dates
+  // from heading_columns on top of the sheet's own 11/9… (or 10/12…) cols.
   if (_isHaibukiyaClient(client)) {
     const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
     const rowHdr = Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx].map(c => String(c || '')) : [];
-    const fixedCount = cols.findIndex(c => _parseWeekdayHeadingToken(c) || _isDateColumn(c));
-    const nFixed = fixedCount >= 0 ? fixedCount : cols.length;
-    const maxCols = Math.max(rowHdr.length, cols.length, ...(sheet.rows || []).map(r => r.length));
+    const fixedCols = cols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
+    const nFixed = fixedCols.length;
+    // Width follows the sheet, not a longer stale template with another week.
+    const maxCols = Math.max(rowHdr.length, ...(sheet.rows || []).map(r => r.length), nFixed);
     const merged = [];
     for (let ci = 0; ci < maxCols; ci++) {
-      if (ci < nFixed && cols[ci]) {
-        merged.push(_formatHeadingWithDate(cols[ci], sheet));
+      if (ci < nFixed && fixedCols[ci]) {
+        merged.push(_formatHeadingWithDate(fixedCols[ci], sheet));
       } else if (rowHdr[ci]) {
         merged.push(_formatHeadingWithDate(String(rowHdr[ci]), sheet));
-      } else if (cols[ci]) {
-        merged.push(_formatHeadingWithDate(cols[ci], sheet));
       } else {
         merged.push('');
       }
@@ -6490,6 +6489,26 @@ function _isHaibukiyaClient(client) {
   return /haibukiya|灰吹屋/.test(blob);
 }
 
+/** Keep one column per (weekday, 変更) — drops a second calendar week if headers were merged twice. */
+function _dedupeHaibukiyaDateHeaders(headers) {
+  const hdrs = Array.isArray(headers) ? headers.map(c => String(c || '')) : [];
+  const byKey = new Map();
+  hdrs.forEach((h, i) => {
+    const tok = _parseWeekdayHeadingToken(h);
+    if (!tok || !tok.dow) return;
+    const key = `${tok.dow}|${/変更/.test(h) ? '1' : '0'}`;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(i);
+  });
+  const drop = new Set();
+  for (const idxs of byKey.values()) {
+    if (idxs.length <= 1) continue;
+    // Keep the last (document week is usually appended after a stale template week).
+    for (let k = 0; k < idxs.length - 1; k++) drop.add(idxs[k]);
+  }
+  return hdrs.filter((_, i) => !drop.has(i));
+}
+
 function _isWaldClient(client) {
   const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
   return /wald|ワルド|ワールドデリカ|worlddelica/.test(blob);
@@ -6607,15 +6626,13 @@ function _buildClientExtractedSheet(sheets, client) {
           outHdr = ch.map(c => String(c || ''));
         }
       }
-      const width = Math.max(
-        outHdr.length,
-        ...body.map(r => r.length),
-        (Array.isArray(haiSheet.clientHeaders) ? haiSheet.clientHeaders.length : 0)
-      );
+      // Drop a second week of dates if headers were merged twice (e.g. 10/12…+11/9…).
+      outHdr = _dedupeHaibukiyaDateHeaders(outHdr);
+      const width = Math.max(outHdr.length, ...body.map(r => r.length));
       while (outHdr.length < width) outHdr.push('');
       const outBody = body
         .map(r => {
-          const row = r.slice();
+          const row = r.slice(0, width);
           while (row.length < width) row.push('');
           return row;
         })
@@ -6726,16 +6743,29 @@ function _buildClientExtractedSheet(sheets, client) {
     });
   };
 
-  // Append source date/変更 columns the client template omitted so quantities
-  // are never skipped when heading_columns is fixed-fields-only.
-  const mappedSrc = new Set(colIndices.filter(ci => ci >= 0));
-  const extraDateIdx = [];
-  hdrRow.forEach((cell, ci) => {
-    if (mappedSrc.has(ci)) return;
-    if (_isDateColumn(cell) || _parseWeekdayHeadingToken(cell)) extraDateIdx.push(ci);
+  // Fixed fields from the client template + date/変更 columns from the sheet.
+  // Never keep template week dates AND append sheet week dates (that duplicated
+  // columns, e.g. 10/12… then 11/9…). Prefer the sheet's own delivery week.
+  const fixedCols = [];
+  const fixedIndices = [];
+  cols.forEach((col, i) => {
+    if (_isDateColumn(col) || _parseWeekdayHeadingToken(col)) return;
+    fixedCols.push(col);
+    fixedIndices.push(colIndices[i]);
   });
-  const outHeader = cols.slice().concat(extraDateIdx.map(ci => hdrRow[ci]));
-  const outIndices = colIndices.concat(extraDateIdx);
+  const sourceDateIdx = [];
+  hdrRow.forEach((cell, ci) => {
+    if (_isDateColumn(cell) || _parseWeekdayHeadingToken(cell)) sourceDateIdx.push(ci);
+  });
+  let outHeader;
+  let outIndices;
+  if (sourceDateIdx.length) {
+    outHeader = fixedCols.concat(sourceDateIdx.map(ci => hdrRow[ci]));
+    outIndices = fixedIndices.concat(sourceDateIdx);
+  } else {
+    outHeader = cols.slice();
+    outIndices = colIndices.slice();
+  }
 
   const outRows = [outHeader];
   const clientBlob = `${client.code || ''} ${client.name_ja || ''} ${client.name_en || ''}`.toLowerCase();
@@ -7905,6 +7935,18 @@ function _applyClientFormattingToTable(origHeaders, bodyRows2D, activeClient, re
       return { headerCols: aligned.headers, bodyRows: aligned.rows, isClientFormatted: true, maxCols: aligned.headers.length };
     }
   }
+  // 灰吹屋 sheets already carry the document week — don't overlay a second
+  // week from heading_columns (that duplicated date columns in the grid).
+  if (_isHaibukiyaClient(activeClient) && safeHeaders.some(h => _isDateColumn(h) || _parseWeekdayHeadingToken(h))) {
+    const body = headerIncludedInRows && safeRows.length > 1 ? safeRows.slice(1) : safeRows;
+    return {
+      headerCols: _dedupeHaibukiyaDateHeaders(safeHeaders),
+      bodyRows: body,
+      isClientFormatted: true,
+      maxCols: safeHeaders.length,
+    };
+  }
+
   const allSampleRows = safeHeaders.length ? [safeHeaders, ...safeRows] : safeRows;
   const enrichedCols = _getClientEnrichedHeaders(activeClient, allSampleRows, res);
   if (!enrichedCols.length) {
@@ -8558,24 +8600,24 @@ function renderResults(res, opts = {}) {
     if (Array.isArray(res.paddle_extracted_rows) && res.paddle_extracted_rows.length > 0) {
       let allKeys;
       if (_isHaibukiyaClient(activeClient)) {
+        // OCR keys only — do not merge client template week dates (duplicates).
         allKeys = [];
         res.paddle_extracted_rows.forEach(row => {
           Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); });
         });
-        const fixed = _clientCols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
-        if (fixed.length) {
-          const rest = allKeys.filter(k => !fixed.includes(k));
-          allKeys = [...fixed, ...rest.filter(k => !fixed.includes(k))];
-          // Keep OCR key order when it already starts with the fixed fields
-          const ocrKeys = [];
-          res.paddle_extracted_rows.forEach(row => {
-            Object.keys(row).forEach(k => { if (!ocrKeys.includes(k)) ocrKeys.push(k); });
-          });
-          if (ocrKeys.length) allKeys = ocrKeys;
-        }
       } else {
-        allKeys = _clientCols.length ? [..._clientCols] : [];
-        res.paddle_extracted_rows.forEach(row => { Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); }); });
+        const fixed = _clientCols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
+        const templateDates = _clientCols.filter(c => _parseWeekdayHeadingToken(c) || _isDateColumn(c));
+        allKeys = fixed.length ? [...fixed] : (_clientCols.length ? [..._clientCols] : []);
+        res.paddle_extracted_rows.forEach(row => {
+          Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); });
+        });
+        // If OCR already contributed date keys, drop template week dates to avoid dupes.
+        const hasOcrDates = allKeys.some(k => _isDateColumn(k) || _parseWeekdayHeadingToken(k));
+        if (hasOcrDates && templateDates.length) {
+          const drop = new Set(templateDates);
+          allKeys = allKeys.filter(k => !drop.has(k));
+        }
       }
       if (allKeys.length) { _ocrCols = allKeys; _ocrDataRows = res.paddle_extracted_rows.map(row => allKeys.map(k => row[k] || '')); }
     }
