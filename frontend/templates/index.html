@@ -116,18 +116,19 @@
               </div>
             </div>
 
-            <!-- Client selector for Client-specific OCR -->
+            <!-- Client selector for Client-specific OCR (required before process) -->
             <div class="upload-client-section" id="uploadClientSection">
               <div class="upload-client-row">
-                <label class="engine-label" for="uploadClientSelect">取引先 (Client):</label>
+                <label class="engine-label" for="uploadClientSelect">取引先 (Client): <span class="required" aria-hidden="true">*</span></label>
                 <div class="upload-client-controls">
-                  <select id="uploadClientSelect" class="upload-client-select" aria-label="Select client for OCR">
-                    <option value="">🔍 自動判別 (ファイル名・OCR内容から自動マッチ)</option>
+                  <select id="uploadClientSelect" class="upload-client-select" required aria-required="true" aria-label="取引先を選択（必須）">
+                    <option value="" disabled selected>— 取引先を選択（必須） —</option>
                   </select>
                   <button type="button" class="btn-sm" id="uploadClientHeadingBtn" title="選択中の取引先の見出しフォーマットを編集">⚙ 見出し設定</button>
                   <button type="button" class="btn-sm" id="uploadAddClientBtn" title="新しい取引先を登録">＋ 取引先追加</button>
                 </div>
               </div>
+              <p class="upload-client-required-hint" id="uploadClientRequiredHint">OCR実行前に取引先の選択が必要です。ファイル名から一致する場合は自動で選択されます。</p>
               <div class="upload-client-preview hidden" id="uploadClientPreview" style="display:none !important">
                 <div class="upload-client-preview-top">
                   <span class="upload-client-mode-badge" id="uploadClientModeBadge">自動判別</span>

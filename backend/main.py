@@ -531,6 +531,14 @@ async def upload_and_ocr(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid client_id")
 
+    # 取引先 must be chosen explicitly before OCR (no auto-only upload).
+    if selected_client_id is None or selected_client_id <= 0:
+        _audit(request, "upload_rejected", "reason=missing_client_id")
+        raise HTTPException(
+            status_code=400,
+            detail="取引先 (Client) の選択は必須です / client_id is required",
+        )
+
     job_id = str(uuid.uuid4())
     dest = UPLOAD_DIR / f"{job_id}{ext}"
 

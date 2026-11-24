@@ -7822,9 +7822,13 @@ function populateHomeClientSelects(clients) {
   if (upSel) {
     const prev = upSel.value;
     upSel.innerHTML =
-      '<option value="">🔍 自動判別 (ファイル名・OCR内容から自動マッチ)</option>' +
+      '<option value="" disabled>— 取引先を選択（必須） —</option>' +
       list.map(c => `<option value="${esc(c.id)}">${esc(c.name_ja)}${c.name_en ? ' / ' + esc(c.name_en) : ''} (${esc(c.code)})</option>`).join('');
-    if (prev && list.some(c => String(c.id) === String(prev))) upSel.value = prev;
+    if (prev && list.some(c => String(c.id) === String(prev))) {
+      upSel.value = prev;
+    } else {
+      upSel.selectedIndex = 0;
+    }
   }
   const resSel = document.getElementById('resultsClientSelect');
   if (resSel) {
@@ -7909,7 +7913,33 @@ async function loadHomeUploadClients(force = false) {
   return clients;
 }
 
-document.getElementById('uploadClientSelect')?.addEventListener('change', updateUploadClientPreview);
+function _clearUploadClientRequiredError() {
+  document.getElementById('uploadClientSelect')?.classList.remove('is-invalid');
+  document.getElementById('uploadClientSection')?.classList.remove('is-missing');
+}
+
+/** Returns selected client id, or null after toast + highlight when missing (required). */
+function _requireUploadClientId() {
+  const upSel = document.getElementById('uploadClientSelect');
+  const section = document.getElementById('uploadClientSection');
+  const raw = String(upSel?.value || '').trim();
+  // Today-order format hints are display-only — not a real client id.
+  const ok = raw && !raw.startsWith('__fmt__:');
+  if (!ok) {
+    upSel?.classList.add('is-invalid');
+    section?.classList.add('is-missing');
+    upSel?.focus();
+    showToast('取引先 (Client) を選択してください（必須）', true);
+    return null;
+  }
+  _clearUploadClientRequiredError();
+  return raw;
+}
+
+document.getElementById('uploadClientSelect')?.addEventListener('change', () => {
+  _clearUploadClientRequiredError();
+  updateUploadClientPreview();
+});
 document.getElementById('uploadClientHeadingBtn')?.addEventListener('click', () => {
   const info = getEffectiveUploadClient();
   if (!info) {
@@ -7989,11 +8019,16 @@ function pickFile(file) {
   selectedFile = file;
   document.getElementById("processBtn").disabled = false;
 
-  // Auto-select matching client from filename
+  // Auto-select matching client from filename (still required — must land on a real id)
   const upSel = document.getElementById('uploadClientSelect');
   if (upSel && _xlsAllClients.length) {
     const autoClient = _detectClientFromFilenameClientSide(file.name, _xlsAllClients);
-    upSel.value = autoClient ? String(autoClient.id) : '';
+    if (autoClient) {
+      upSel.value = String(autoClient.id);
+      _clearUploadClientRequiredError();
+    } else {
+      upSel.selectedIndex = 0;
+    }
   }
 
   const ext   = file.name.split(".").pop().toLowerCase();
@@ -8030,6 +8065,9 @@ function setProgress(pct, lbl) {
 // Process button
 document.getElementById("processBtn").addEventListener("click", async () => {
   if (!selectedFile) return;
+  // 取引先 is required before OCR — block early so we don't start a job.
+  const selectedClientId = _requireUploadClientId();
+  if (!selectedClientId) return;
 
   currentJobId  = null;
   currentResult = null;
@@ -8052,9 +8090,6 @@ document.getElementById("processBtn").addEventListener("click", async () => {
 
   try {
     setProgress(8, "Uploading file…");
-    const _rawClientVal = document.getElementById("uploadClientSelect")?.value || "";
-    // __fmt__: values are today-order hints for display only; strip them before sending to the backend
-    const selectedClientId = _rawClientVal.startsWith('__fmt__:') ? '' : _rawClientVal;
     const form = new FormData();
     form.append("file", selectedFile);
     if (selectedClientId) form.append("client_id", selectedClientId);
