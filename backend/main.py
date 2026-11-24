@@ -731,7 +731,7 @@ _TODAY_ORDER_COLS = 8
 _TODAY_HAIBUKIYA_COLS = 20
 _TODAY_PROPS_COLS = 10
 _TODAY_TSUKIJI_COLS = 11
-_TODAY_NATIONAL_AZABU_COLS = 14  # 品目…JAN|備考 + Mon–Sat (user sample; no 変更 twins)
+_TODAY_NATIONAL_AZABU_COLS = 20  # 品目…備考 + Mon/変更…Sat/変更 (12 date cols)
 _TODAY_FUSUI_COLS = 6
 _TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
@@ -863,15 +863,16 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
             {"type": "header",   "cells": [
                 "品目", "産地", "栽培区分", "規格・入数", "単価/p（税別）", "単価/CS", "JANコード",
                 "備考・今週の産地状況",
-                "9/21\n月", "9/22\n火", "9/23\n水", "9/24\n木", "9/25\n金", "9/26\n土",
+                "9/21\n月", "変更", "9/22\n火", "変更", "9/23\n水", "変更",
+                "9/24\n木", "変更", "9/25\n金", "変更", "9/26\n土", "変更",
             ]},
             {"type": "category", "cells": ["葉菜類"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
-            {"type": "item",     "cells": ["ほうれん草", "千葉・群馬", "有機農産物", "200g/10p", "195", "1,950", "4514811010012", "", "", "1cs", "", "1cs", "1cs", ""]},
-            {"type": "item",     "cells": ["水菜", "千葉・群馬", "有機農産物", "150g/10p", "165", "1,650", "4514811010524", "生育不良により、一時休止です。", "", "", "", "", "", ""]},
+            {"type": "item",     "cells": ["ほうれん草", "千葉・群馬", "有機農産物", "200g/10p", "195", "1,950", "4514811010012", "", "", "", "1cs", "", "", "", "1cs", "", "1cs", "", "", ""]},
+            {"type": "item",     "cells": ["水菜", "千葉・群馬", "有機農産物", "150g/10p", "165", "1,650", "4514811010524", "生育不良により、一時休止です。", "", "", "", "", "", "", "", "", "", "", "", ""]},
             {"type": "category", "cells": ["果菜類"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
-            {"type": "item",     "cells": ["ズッキーニ", "長野", "有機農産物", "1本/10p", "250", "2,500", "4514811010289", "", "", "1cs", "", "1cs", "", "1cs"]},
+            {"type": "item",     "cells": ["ズッキーニ", "長野", "有機農産物", "1本/10p", "250", "2,500", "4514811010289", "", "", "", "1cs", "", "", "", "1cs", "", "", "", "1cs", ""]},
             {"type": "category", "cells": ["根菜類"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
-            {"type": "item",     "cells": ["人参", "青森・北海道", "有機農産物", "400g/18p", "220", "3,960", "4514811010111", "", "", "1cs", "", "1cs", "1cs", "1cs"]},
+            {"type": "item",     "cells": ["人参", "青森・北海道", "有機農産物", "400g/18p", "220", "3,960", "4514811010111", "", "", "", "1cs", "", "", "", "1cs", "", "1cs", "", "1cs", ""]},
             {"type": "spacer",   "cells": [""] * _TODAY_NATIONAL_AZABU_COLS},
             {"type": "note",     "cells": ["※ 発注数の単位はケース（cs）。グレー斜線は納品なし。"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
             {"type": "note",     "cells": ["※ 発注数の入っている品目のみ表示（発注なし・休止の品目は省略）。"] + [""] * (_TODAY_NATIONAL_AZABU_COLS - 1)},
@@ -1136,8 +1137,9 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
     elif fmt == "national_azabu":
         col_widths = {
             "A": 20.0, "B": 14.0, "C": 10.0, "D": 12.0, "E": 9.0, "F": 9.5, "G": 16.0,
-            "H": 8.0, "I": 8.0, "J": 8.0, "K": 8.0, "L": 8.0, "M": 8.0,
-            "N": 28.0,
+            "H": 28.0,
+            "I": 8.0, "J": 7.0, "K": 8.0, "L": 7.0, "M": 8.0, "N": 7.0,
+            "O": 8.0, "P": 7.0, "Q": 8.0, "R": 7.0, "S": 8.0, "T": 7.0,
         }
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
@@ -1222,7 +1224,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
             elif fmt == "props_japan":
                 is_num_col = (c_idx >= 4)
             elif fmt == "national_azabu":
-                is_num_col = (c_idx in (5, 6) or (c_idx >= 8 and c_idx <= 13))
+                is_num_col = (c_idx in (5, 6) or (c_idx >= 9 and c_idx <= 20))
             elif fmt == "tsukiji":
                 is_num_col = (5 <= c_idx <= 10)
             elif fmt == "fusui":
@@ -1255,7 +1257,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                 elif fmt == "props_japan":
                     horiz = "left" if c_idx == 2 else ("right" if c_idx == 4 else "center")
                 elif fmt == "national_azabu":
-                    horiz = "left" if c_idx in (1, 2, 3, 4, 14) else ("right" if c_idx in (5, 6) else "center")
+                    horiz = "left" if c_idx in (1, 2, 3, 4, 8) else ("right" if c_idx in (5, 6) else "center")
                 elif fmt == "tsukiji":
                     horiz = "center" if (1 <= c_idx <= 2 or c_idx == 4 or 5 <= c_idx <= 10) else ("left" if c_idx == 3 or c_idx == 11 else "center")
                 elif fmt == "fusui":
@@ -1290,12 +1292,14 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                     elif c_idx == 7:
                         cell.alignment = Alignment(horizontal="center", vertical="center")
                 elif fmt == "national_azabu":
-                    if c_idx == 10:
+                    if c_idx in (13, 14):  # Wed date + Wed変更
                         cell.fill = fill_wed_off
-                    if c_idx in (5, 6) or (c_idx >= 8 and c_idx <= 13):
+                    if c_idx in (5, 6) or (c_idx >= 9 and c_idx <= 20):
                         cell.alignment = Alignment(horizontal="right", vertical="center")
                     elif c_idx == 7:
                         cell.alignment = Alignment(horizontal="center", vertical="center")
+                    elif c_idx == 8:
+                        cell.alignment = Alignment(horizontal="left", vertical="center")
                 elif fmt == "tsukiji":
                     div_val = str(cells[0] if len(cells) > 0 else "").strip()
                     item_val = str(cells[2] if len(cells) > 2 else "").strip()
@@ -1445,7 +1449,7 @@ _JP_WDAYS: list[str] = ['月', '火', '水', '木', '金', '土', '日']  # 0=Mo
 
 # How many header cells are date-related per format
 _DATE_COL_COUNT: dict[str, int] = {
-    "chiba": 6, "haibukiya": 12, "tsukiji": 6, "national_azabu": 6,
+    "chiba": 6, "haibukiya": 12, "tsukiji": 6, "national_azabu": 12,
     "props_japan": 6, "rosen": 7, "santoku": 6,
 }
 
@@ -1456,7 +1460,7 @@ def _week_config_path(fmt: str) -> Path:
 
 def _generate_date_cols(fmt: str, start: _date) -> list[str]:
     """Return header date cells for the week starting on `start`."""
-    if fmt == "haibukiya":
+    if fmt in ("haibukiya", "national_azabu"):
         cols: list[str] = []
         for i in range(6):
             d = start + _timedelta(days=i)

@@ -1616,11 +1616,14 @@ _HAI_WEEKDAYS = "月火水木金土日"
 def _is_haibukiya_client(client_data: Optional[dict]) -> bool:
     if not isinstance(client_data, dict):
         return False
+    code = str(client_data.get("code") or "").lower()
+    if code in ("national", "national_azabu"):
+        return True
     blob = " ".join(
         str(client_data.get(k) or "")
         for k in ("code", "name", "name_ja", "name_en")
     ).lower()
-    return any(k in blob for k in ("haibukiya", "灰吹屋"))
+    return any(k in blob for k in ("haibukiya", "灰吹屋", "ナショナル麻布"))
 
 
 def _should_extract_haibukiya(client_data: Optional[dict], text: str) -> bool:
@@ -2261,6 +2264,13 @@ def _attach_haibukiya_sheet(output: dict, client_data: Optional[dict]) -> None:
         sheet = _extract_haibukiya_rows(lines, image_path, pdf_path=pdf_path)
     if not sheet:
         return
+    # Use client-specific sheet name when the document belongs to ナショナル麻布
+    code = str((client_data or {}).get("code") or "").lower()
+    is_national = code in ("national", "national_azabu") or "ナショナル麻布" in " ".join(
+        str((client_data or {}).get(k) or "") for k in ("name_ja", "name_en")
+    )
+    if is_national:
+        sheet["name"] = "ナショナル麻布 OCR"
     output.setdefault("custom_sheets", []).insert(0, sheet)
     headers = sheet["rows"][0]
     output["haibukiya_extracted_rows"] = [

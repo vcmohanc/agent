@@ -149,6 +149,16 @@ def test_haibukiya_not_applied_to_other_clients():
     print("test_haibukiya_not_applied_to_other_clients: PASSED")
 
 
+def test_national_uses_haibukiya_layout_sheet_name():
+    """ナショナル麻布 shares 灰吹屋 extract; sheet title stays client-specific."""
+    assert eng._is_haibukiya_client({"code": "national", "name_ja": "ナショナル麻布"})
+    output = {"fused_text": "品目 JAN 栽培", "paddle": {"lines": _sample_lines(), "full_text": "品目"}}
+    eng._attach_haibukiya_sheet(output, {"code": "national", "name_ja": "ナショナル麻布"})
+    assert output["custom_sheets"][0]["name"] == "ナショナル麻布 OCR"
+    assert "haibukiya_extracted_rows" in output
+    print("test_national_uses_haibukiya_layout_sheet_name: PASSED")
+
+
 def test_haibukiya_pdf_text_keeps_printed_columns():
     """Native PDF words + vector grid land in 品目/産地/… not mashed into 規格."""
     pdf = ROOT / "uploads" / "cc2cb9b3-a6c2-458d-9760-fe117e4bcb92.pdf"
@@ -214,6 +224,7 @@ if __name__ == "__main__":
     test_haibukiya_columns_follow_the_printed_sheet()
     test_haibukiya_splits_when_item_and_origin_headers_are_missed()
     test_haibukiya_not_applied_to_other_clients()
+    test_national_uses_haibukiya_layout_sheet_name()
     test_haibukiya_pdf_text_keeps_printed_columns()
     test_産地_does_not_match_備考_header()
     test_date_headers_match_by_weekday_not_digit_soup()

@@ -38,9 +38,9 @@ CLIENTS_SEED = [
     },
     {
         "code": "national",
-        "name_ja": "ナショナル",
-        "name_en": "National",
-        "keywords": "ナショナル,national",
+        "name_ja": "ナショナル麻布",
+        "name_en": "National Azabu",
+        "keywords": "ナショナル麻布株式会社,ナショナル麻布,ナショナル,national azabu,national_azabu,national",
     },
     {
         "code": "props_japan",
@@ -1018,13 +1018,17 @@ def apply_client_ocr_formatting(
 
 
 def _client_is_haibukiya(client: Optional[dict]) -> bool:
+    """灰吹屋 layout — also used by ナショナル麻布 (same date/変更 columns)."""
     if not isinstance(client, dict):
         return False
+    code = str(client.get("code") or "").lower()
+    if code in ("national", "national_azabu", "haibukiya"):
+        return True
     blob = " ".join(
         str(client.get(k) or "")
         for k in ("code", "name", "name_ja", "name_en")
     ).lower()
-    return any(k in blob for k in ("haibukiya", "灰吹屋"))
+    return any(k in blob for k in ("haibukiya", "灰吹屋", "ナショナル"))
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
@@ -1773,6 +1777,22 @@ def _migrate():
                     OR heading_columns LIKE '品目%備考%10/%'
                     OR heading_columns LIKE '品目%備考%（火）%'
                )
+            """
+        )
+        # ナショナル麻布株式会社 uses the same column layout as 灰吹屋
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET name_ja = 'ナショナル麻布',
+                   name_en = 'National Azabu',
+                   header_row = 1,
+                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/cs, JANコード, 備考・今週の産地状況',
+                   keywords = CASE
+                       WHEN keywords NOT LIKE '%ナショナル麻布%'
+                       THEN CONCAT(keywords, ',ナショナル麻布株式会社,ナショナル麻布,national azabu,national_azabu')
+                       ELSE keywords
+                   END
+             WHERE code = 'national'
             """
         )
         _seed_clients(cur)

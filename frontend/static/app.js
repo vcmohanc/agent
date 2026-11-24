@@ -6178,17 +6178,20 @@ function _renderXlsGrid(sheet) {
     });
   }
 
-  // detect date columns for row filtering
+  // detect date columns for row filtering (qty days — not bare 「変更」 labels)
   const _dateColIndices = [];
   for (let _ci = 0; _ci < maxCols; _ci++) {
-    if (_isDateColumn(_resolveSheetColHeading(sheet, _ci))) _dateColIndices.push(_ci);
+    const h = _resolveSheetColHeading(sheet, _ci);
+    if (/^変更$/.test(String(h || '').trim())) continue;
+    if (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) _dateColIndices.push(_ci);
   }
-  const _isHaiSheet = /灰吹屋/.test(String(sheet.name || ''));
+  // 灰吹屋 + ナショナル麻布: hide rows with no qty in any date column.
+  const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || ''));
   const _shouldHideRow = (rowCells) => {
     if (_dateColIndices.length < 2) return false;
     const name0 = String(rowCells[0] ?? '').trim();
     // Skip section banners (葉物類 / 根菜類 / …) — no product / date data.
-    if (_isHaiSheet && name0 && (
+    if (_isQtyFilterSheet && name0 && (
       name0.endsWith('類') || name0.includes('イタリア') || name0.includes('レストラン')
       || name0.includes('ご確認') || name0.includes('サンプル') || name0.includes('今後の予定')
     )) return true;
@@ -6196,8 +6199,8 @@ function _renderXlsGrid(sheet) {
       const v = String(rowCells[ci] ?? '').trim();
       return v === '' || v === '0' || v === '-' || v === '変更';
     });
-    // 灰吹屋: skip any row whose date columns are all empty.
-    if (_isHaiSheet) return datesBlank;
+    // 灰吹屋 / ナショナル: skip any row whose date columns are all empty.
+    if (_isQtyFilterSheet) return datesBlank;
     if (!datesBlank) return false;
     // Other formats: hide only when the whole row is empty outside dates too.
     return !rowCells.some((cell, ci) => {
@@ -6206,10 +6209,10 @@ function _renderXlsGrid(sheet) {
     });
   };
 
-  // 灰吹屋: always apply empty-date / category filter.
+  // 灰吹屋 / ナショナル: always apply empty-date / category filter.
   // Other formats: if the filter would hide every data row, disable it so we still show something.
   const _nonHdrRows = rows.filter((_, ri) => !(hasHeader && ri === headerIdx));
-  const _applyRowFilter = _isHaiSheet
+  const _applyRowFilter = _isQtyFilterSheet
     ? _dateColIndices.length >= 2
     : (_nonHdrRows.length > 0 && _nonHdrRows.some(r => !_shouldHideRow(r)));
 
@@ -6607,8 +6610,11 @@ function _buildDocTable(sheet) {
 }
 
 function _isHaibukiyaClient(client) {
+  // ナショナル麻布 uses the same 品目…備考 + date/変更 layout as 灰吹屋.
+  const code = String(client?.code || '').toLowerCase();
+  if (code === 'national' || code === 'national_azabu') return true;
   const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
-  return /haibukiya|灰吹屋/.test(blob);
+  return /haibukiya|灰吹屋|ナショナル/.test(blob);
 }
 
 /**
@@ -6834,7 +6840,9 @@ function _buildClientExtractedSheet(sheets, client) {
   // template (8 cols), which would skip every delivery-date quantity.
   if (_isHaibukiyaClient(client)) {
     const haiSheet = sheets.find(s => s && /灰吹屋\s*OCR/.test(String(s.name || '')))
+      || sheets.find(s => s && /ナショナル.*OCR/.test(String(s.name || '')))
       || sheets.find(s => s && String(s.name || '').includes('灰吹屋'))
+      || sheets.find(s => s && String(s.name || '').includes('ナショナル'))
       || mainSheet;
     const haiRows = haiSheet?.rows;
     if (Array.isArray(haiRows) && haiRows.length > 1) {
@@ -8182,9 +8190,6 @@ function _applyClientFormattingToTable(origHeaders, bodyRows2D, activeClient, re
       maxCols: deduped.headers.length,
     };
   }
-  // ナショナル: same table filters as 灰吹屋 (category / empty-date / clean),
-  // with 1cs-aware blanks, no 変更 week pairs, and Mon–Sat injected if missing.
-
   const allSampleRows = safeHeaders.length ? [safeHeaders, ...safeRows] : safeRows;
   const enrichedCols = _getClientEnrichedHeaders(activeClient, allSampleRows, res);
   if (!enrichedCols.length) {
@@ -8547,7 +8552,7 @@ function renderResults(res, opts = {}) {
     ? customSheets.find(s => s && s.name === 'ワルドデリカ OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
   const haiSheet = (_isHaibukiyaClient(activeClient) || Array.isArray(res.haibukiya_extracted_rows))
-    ? customSheets.find(s => s && s.name === '灰吹屋 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
+    ? customSheets.find(s => s && /^(灰吹屋 OCR|ナショナル麻布 OCR)$/.test(String(s.name || '')) && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
   if (waldSheet) {
     const wIdx = waldSheet.headerIdx >= 0 ? waldSheet.headerIdx : 0;
@@ -8558,10 +8563,15 @@ function renderResults(res, opts = {}) {
     );
   } else if (haiSheet) {
     const hIdx = haiSheet.headerIdx >= 0 ? haiSheet.headerIdx : 0;
-    const hHeaders = (haiSheet.rows[hIdx] || []).map(c => String(c ?? ''));
-    const hBody = haiSheet.rows.slice(hIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const hOrigHdrs = (haiSheet.rows[hIdx] || []).map(c => String(c ?? ''));
+    // Apply empty-date / category filter (same as 発注書) — hide rows with no qty.
+    const formatted = _applyClientFormattingToTable(hOrigHdrs, haiSheet.rows, activeClient, res, {
+      headerIncludedInRows: true,
+      allowDeepHeaderSkip: true,
+      fallbackHeaderIdx: hIdx,
+    });
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
-      esc(haiSheet.name || '灰吹屋'), hHeaders, hBody, true
+      esc(haiSheet.name || '灰吹屋'), formatted.headerCols, formatted.bodyRows, true
     );
   } else if (!tables.length && customSheets.length > 0) {
     document.getElementById("tablesOutput").innerHTML = customSheets.map((s, si) => {
