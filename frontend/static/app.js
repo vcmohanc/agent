@@ -3220,7 +3220,7 @@ let _todayOcrData = null;
 function _isDateColumn(header) {
   if (!header) return false;
   const h = String(header).replace(/\s/g, '');
-  // matches 9/21月, 9/21(月), 9/21（月）, "10/12(月)発注", bare weekday — also 変更
+  // matches 9/21月, 9/21(月), 9/21（月）, bare weekday — also allows trailing text like "変更"
   return /\d{1,2}\/\d{1,2}[月火水木金土日]/.test(h) ||
          /\d{1,2}\/\d{1,2}[\(（][月火水木金土日][\)）]/.test(h) ||
          /^[月火水木金土日]$/.test(h) ||
@@ -5563,24 +5563,6 @@ function _extractSheetWeekdayDates(sheet, resultOverride = null) {
   return dowMap;
 }
 
-function _isHaibukiyaDateHeading(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return false;
-  if (/発注|変更/.test(s) && /\d{1,2}\s*[\/\.]\s*\d{1,2}/.test(s)) return true;
-  // Legacy qty column "10/12（月）" without a role suffix
-  const tok = _parseWeekdayHeadingToken(s);
-  return !!(tok && tok.dow && tok.month && tok.day);
-}
-
-function _haibukiyaDateRole(raw, parsed) {
-  const s = String(raw || '');
-  const ex = String(parsed?.extra || '').trim();
-  if (/変更/.test(ex) || (/変更/.test(s) && !/発注/.test(ex))) return '変更';
-  if (/発注/.test(ex)) return '発注';
-  if (ex && !/^(変更|発注)$/.test(ex)) return ex; // printed sub-label
-  return '発注';
-}
-
 function _formatHeadingWithDate(raw, sheet, resultOverride = null) {
   const str = raw == null ? '' : String(raw).trim();
   if (!str) return '';
@@ -5596,14 +5578,6 @@ function _formatHeadingWithDate(raw, sheet, resultOverride = null) {
     dateStr = dowMap[parsed.dow] || '';
   }
   if (!dateStr) return str;
-
-  // 灰吹屋 flattened two-row header: "10/12(月) 発注" / "10/12(月) 変更"
-  // (no space before weekday paren; always a role sub-label — never a bare date).
-  const sheetIsHai = !!(sheet && /灰吹屋/.test(String(sheet.name || '')));
-  if (sheetIsHai || _isHaibukiyaDateHeading(str) || /発注|変更/.test(parsed.extra || '')) {
-    const role = _haibukiyaDateRole(str, parsed);
-    return `${dateStr}(${parsed.dow}) ${role}`;
-  }
   return `${dateStr} (${parsed.dow})${parsed.extra ? ' ' + parsed.extra : ''}`;
 }
 
@@ -5811,21 +5785,12 @@ function formatHeaderHtml(raw) {
       return `<div class="hdr-main">${esc(parts[0])}</div>` + parts.slice(1).map(p => `<div class="hdr-sub">${esc(p)}</div>`).join('');
     }
   }
-  // 灰吹屋: "10/12(月) 発注" → main 10/12(月), sub 発注 (matches printed two-row header)
-  const haiDate = str.match(/^(\d{1,2}[\/\.-]\d{1,2})\s*[\(（]([月火水木金土日])[\)）]\s*(発注|変更|.+)?$/);
-  if (haiDate) {
-    const mainLabel = `${haiDate[1]}(${haiDate[2]})`;
-    const extra = (haiDate[3] || '').trim();
-    let html = `<div class="hdr-main">${esc(mainLabel)}</div>`;
-    if (extra) html += `<div class="hdr-extra">${esc(extra)}</div>`;
-    return html;
-  }
   const dateMatch = str.match(/^(\d{1,2}[\/\.-]\d{1,2})\s*(?:[\(（]([月火水木金土日])[\)）]|([月火水木金土日]))?\s*(.*)$/);
   if (dateMatch && (dateMatch[2] || dateMatch[3] || dateMatch[4])) {
     const d = dateMatch[1];
     const day = dateMatch[2] || dateMatch[3] || '';
     const extra = (dateMatch[4] || '').trim();
-    const mainLabel = day ? `${d}(${day})` : d;
+    const mainLabel = day ? `${d} (${day})` : d;
     let html = `<div class="hdr-main">${esc(mainLabel)}</div>`;
     if (extra) html += `<div class="hdr-extra">${esc(extra)}</div>`;
     return html;

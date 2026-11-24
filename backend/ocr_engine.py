@@ -2105,11 +2105,10 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
     rules = _hai_vertical_rules(page)
     if len(rules) < 8 and pdf_path:
         rules = _hai_vertical_rules_pdf(pdf_path)
-    # Pair 数量 + 変更 when the vector/image grid is dense enough to place both.
-    # Headers always emit 発注/変更 pairs (printed merged-date layout); spans use the grid when available.
+    # Pair 数量 + 変更 only when the vector/image grid is dense enough to place both.
     pair_change_cols = len(rules) >= 14 and len(date_headers) >= 2
 
-    # Printed order on the left, then delivery dates (発注 + 変更 under each merged date).
+    # Printed order on the left, then delivery dates (and 変更 when the grid supports it).
     ordered = [(anchors[key], key) for key in _HAI_FIXED if key in anchors]
     ordered.sort(key=lambda pair: pair[0])
     # Each entry: (xc, key, xl?, is_change?)
@@ -2117,7 +2116,8 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
     for date in date_headers:
         # Keep the same xc for qty and 変更 — _hai_grid_span picks left vs right of that rule.
         date_ordered.append((date["xc"], date["label"], date["xl"], False))
-        date_ordered.append((date["xc"], date["label"], date["xl"], True))
+        if pair_change_cols:
+            date_ordered.append((date["xc"], date["label"], date["xl"], True))
     ordered.extend(date_ordered)
     if len(ordered) < 4:
         return None
@@ -2148,34 +2148,18 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
     for i, key in enumerate(keys):
         is_date_col = key not in _HAI_FIXED
         span = None
-        # Only split 発注/変更 with grid rules when the sheet has a dense vector grid.
-        use_change_span = bool(change_flags[i]) if (is_date_col and pair_change_cols) else False
         if len(rules) >= 8:
             span = _hai_grid_span(
                 ordered[i][0],
                 rules,
                 is_date_col,
-                change_cell=use_change_span,
+                change_cell=bool(change_flags[i]) if is_date_col else False,
             )
         if not span:
             x0 = ordered[i][0] - 40 if edges[i] == float("-inf") else edges[i]
             x1 = ordered[-1][0] + 40 if edges[i + 1] == float("inf") else edges[i + 1]
             span = (x0, x1)
         spans.append(span)
-
-    # Without a dense grid, keep 発注 as the full date band and leave 変更 empty
-    # (still emit the 変更 header to match the printed two-row layout).
-    if not pair_change_cols:
-        for i in range(len(change_flags) - 1):
-            if change_flags[i] or not change_flags[i + 1]:
-                continue
-            base_i = keys[i][:-2] if keys[i].endswith("変更") else keys[i]
-            base_n = keys[i + 1][:-2] if keys[i + 1].endswith("変更") else keys[i + 1]
-            if base_i != base_n:
-                continue
-            left, right = spans[i][0], spans[i + 1][1]
-            spans[i] = (left, right)
-            spans[i + 1] = (right, right)
 
     def _column_index(xc: float) -> int:
         for i, _key in enumerate(keys):
@@ -2184,12 +2168,6 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
         return min(range(len(keys)), key=lambda i: min(abs(xc - spans[i][0]), abs(xc - spans[i][1])))
 
     weekdays = [it for it in header_band if _hai_weekday(it["text"])]
-    # Printed row-2 sub-labels under each date (blank → 発注, 「変更」 → 変更).
-    sub_labels = [
-        it for it in header_band
-        if _hai_compact(it["text"]) in ("変更", "発注", "数量", "発注数量")
-        or it["text"].strip() in ("変更", "発注")
-    ]
     headers = []
     for i, key in enumerate(keys):
         if key in _HAI_FIXED:
@@ -2208,25 +2186,8 @@ def _extract_haibukiya_rows(lines: list, image_path: str = "", pdf_path: str = "
             pitch = min(abs(date_headers[j + 1]["xc"] - date_headers[j]["xc"]) for j in range(len(date_headers) - 1))
         if nearest and nearest[0] <= pitch * 0.45:
             weekday = nearest[1]
-        # Flattened two-row header: "10/12(月) 発注" / "10/12(月) 変更"
-        date_part = f"{base_label}({weekday})" if weekday else base_label
-        if change_flags[i]:
-            role = "変更"
-        else:
-            role = "発注"
-            nearest_sub = None
-            for it in sub_labels:
-                dist = abs(it["xc"] - xc)
-                if nearest_sub is None or dist < nearest_sub[0]:
-                    nearest_sub = (dist, _hai_compact(it["text"]) or it["text"].strip())
-            if nearest_sub and nearest_sub[0] <= pitch * 0.35:
-                sub = nearest_sub[1]
-                if sub and sub not in ("変更",):
-                    if sub in ("発注", "数量", "発注数量"):
-                        role = "発注"
-                    else:
-                        role = sub
-        headers.append(f"{date_part} {role}")
+        labeled = f"{base_label}（{weekday}）" if weekday else base_label
+        headers.append(f"{labeled}変更" if change_flags[i] else labeled)
 
     # Do not let 変更 / first category banner (葉物類) inflate header_bottom —
     # 変更 shares a row with 葉物類 and must not push that category into the header.

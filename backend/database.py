@@ -386,7 +386,7 @@ def _nc(s) -> str:
 
 
 _DATE_HDR_RE = re.compile(
-    r"(\d{1,2})\s*[\/\.月\-]\s*(\d{1,2})\s*日?\s*[（(]?\s*([月火水木金土日])?[）)]?\s*(変更|発注)?"
+    r"(\d{1,2})\s*[\/\.月\-]\s*(\d{1,2})\s*日?\s*[（(]?\s*([月火水木金土日])?[）)]?\s*(変更)?"
 )
 
 
@@ -397,16 +397,16 @@ def _date_header_parts(text: str) -> Optional[tuple]:
         return None
     m = _DATE_HDR_RE.fullmatch(s)
     if not m:
-        # bare （月） / （月）変更 / （月）発注
-        m2 = re.fullmatch(r"[（(]?([月火水木金土日])[）)]?(変更|発注)?", s)
+        # bare （月） / （月）変更
+        m2 = re.fullmatch(r"[（(]?([月火水木金土日])[）)]?(変更)?", s)
         if m2:
-            return (None, None, m2.group(1), (m2.group(2) or "") == "変更")
+            return (None, None, m2.group(1), bool(m2.group(2)))
         return None
     return (
         int(m.group(1)),
         int(m.group(2)),
         m.group(3),
-        (m.group(4) or "") == "変更",
+        bool(m.group(4)),
     )
 
 

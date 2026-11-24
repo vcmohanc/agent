@@ -1,5 +1,4 @@
 """灰吹屋 price sheet: values stay in the printed column, not the generic 6-column map."""
-import re
 import sys
 from pathlib import Path
 
@@ -70,18 +69,12 @@ def test_haibukiya_columns_follow_the_printed_sheet():
     assert headers[:8] == [
         "品目", "産地", "栽培区分", "規格・入数", "単価/p（税別）", "単価/cs", "JANコード", "備考・今週の産地状況",
     ]
-    assert "10/12(月) 発注" in headers
-    assert "10/12(月) 変更" in headers
-    assert "10/14(水) 発注" in headers
-    assert "10/17(土) 発注" in headers
+    assert "10/12（月）" in headers
+    assert "10/14（水）" in headers
+    assert "10/17（土）" in headers
     assert "10/5" not in headers
-    assert headers.index("規格・入数") < headers.index("10/12(月) 発注")
+    assert headers.index("規格・入数") < headers.index("10/12（月）")
     assert "10/" not in "".join(headers[:8])
-    # Exactly two headers per date; no bare date without 発注/変更
-    date_hdrs = [h for h in headers if re.search(r"\d{1,2}/\d{1,2}\([月火水木金土日]\)", h)]
-    assert date_hdrs
-    assert all((" 発注" in h or " 変更" in h) for h in date_hdrs)
-    assert len(date_hdrs) == len(set(date_hdrs))
     body = {row[0]: row for row in sheet["rows"][1:]}
     assert "葉物類" in body
     assert body["ほうれん草"][headers.index("規格・入数")] == "200g/5p"
@@ -96,11 +89,11 @@ def test_haibukiya_columns_follow_the_printed_sheet():
     assert by_header["単価/cs"] == "825"
     assert by_header["JANコード"] == "4514811010524"
     assert "欠品" in by_header["備考・今週の産地状況"]
-    assert by_header["10/15(木) 発注"] == "6"
-    assert by_header["10/16(金) 発注"] == "1"
-    assert by_header["10/12(月) 発注"] == ""
+    assert by_header["10/15（木）"] == "6"
+    assert by_header["10/16（金）"] == "1"
+    assert by_header["10/12（月）"] == ""
     assert by_header["単価/p（税別）"] == "165"
-    assert by_header["10/13(火) 発注"] == ""
+    assert by_header["10/13（火）"] == ""
     print("test_haibukiya_columns_follow_the_printed_sheet: PASSED")
 
 
@@ -134,8 +127,7 @@ def test_haibukiya_splits_when_item_and_origin_headers_are_missed():
     assert headers[:8] == [
         "品目", "産地", "栽培区分", "規格・入数", "単価/p（税別）", "単価/cs", "JANコード", "備考・今週の産地状況",
     ]
-    assert headers[8].startswith("10/12") and "発注" in headers[8]
-    assert headers[9].startswith("10/12") and "変更" in headers[9]
+    assert headers[8].startswith("10/12")
     row = dict(zip(headers, sheet["rows"][1]))
     assert row["品目"] == "ほうれん草"
     assert row["産地"] == "千葉群馬"
@@ -171,14 +163,11 @@ def test_haibukiya_pdf_text_keeps_printed_columns():
     assert headers[:8] == [
         "品目", "産地", "栽培区分", "規格・入数", "単価/p（税別）", "単価/cs", "JANコード", "備考・今週の産地状況",
     ]
-    assert "10/12(月) 発注" in headers
-    assert "10/12(月) 変更" in headers
-    assert "10/17(土) 発注" in headers
-    assert "10/17(土) 変更" in headers
+    assert "10/12（月）" in headers
+    assert "10/12（月）変更" in headers
+    assert "10/17（土）" in headers
+    assert "10/17（土）変更" in headers
     assert "10/24" not in "".join(headers)
-    date_hdrs = [h for h in headers[8:]]
-    assert all((" 発注" in h or " 変更" in h) for h in date_hdrs)
-    assert len(date_hdrs) == len(set(date_hdrs))
     body = {row[0]: dict(zip(headers, row)) for row in sheet["rows"][1:] if row and row[0]}
     assert "葉物類" in body
     assert "葉菜類" in body
