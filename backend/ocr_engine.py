@@ -2330,53 +2330,115 @@ def _extract_santoku_rows(lines: list) -> Optional[list]:
     if not items:
         return None
 
-    # Collect anchor candidates from items that look like column headers
-    anchors: list = []
-    for it in items:
-        t = it["text"].strip()
-        if t in _SAN_FIXED:
-            anchors.append({"xc": it["xc"], "label": t, "y": it["y"]})
-        elif _hai_date_label(t):
-            anchors.append({"xc": it["xc"], "label": _hai_date_label(t), "y": it["y"]})
-        elif t in ("合計", "計", "総計"):
-            anchors.append({"xc": it["xc"], "label": t, "y": it["y"]})
-
-    if not anchors:
+    # 1. Find date items; pick the y-bucket that contains the MOST date items
+    #    (robust against stray dates in title/meta rows)
+    date_hits = [(it, _hai_date_label(it["text"])) for it in items if _hai_date_label(it["text"])]
+    if not date_hits:
         return None
 
-    # Determine header y as the minimum y among anchors
-    hdr_y = min(a["y"] for a in anchors)
-    anchors = [a for a in anchors if abs(a["y"] - hdr_y) < 25]
-    anchors.sort(key=lambda a: a["xc"])
+    _y_bk: dict = {}
+    for it, _ in date_hits:
+        bk = round(it["y"] / 20) * 20
+        _y_bk[bk] = _y_bk.get(bk, 0) + 1
+    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
 
-    # Need at least: 1 fixed col + 1 date col
-    if len(anchors) < 2:
+    HDR_TOL = 25  # px: items this close to hdr_y are part of the header row
+
+    # 2. Date anchors from header row (deduplicated by x-proximity)
+    date_anchors: list = []
+    seen_xc: list = []
+    for it, lbl in date_hits:
+        if abs(it["y"] - hdr_y) > HDR_TOL:
+            continue
+        if any(abs(it["xc"] - sx) < 15 for sx in seen_xc):
+            continue
+        seen_xc.append(it["xc"])
+        date_anchors.append({"xc": it["xc"], "label": lbl})
+    date_anchors.sort(key=lambda a: a["xc"])
+
+    if not date_anchors:
+        return None
+
+    first_date_xc = date_anchors[0]["xc"]
+    last_date_xc = date_anchors[-1]["xc"]
+
+    # 3. Fixed column anchors: items in header row to the LEFT of first date col,
+    #    assigned by POSITION (leftmost→商品名, 2nd→産地, 3rd→規格).
+    #    This works even when OCR misreads the header text.
+    left_hdr = [
+        it for it in items
+        if abs(it["y"] - hdr_y) <= HDR_TOL and it["xc"] < first_date_xc - 10
+    ]
+    left_hdr.sort(key=lambda a: a["xc"])
+
+    _san_fixed_norm = [_hai_compact(s) for s in _SAN_FIXED]
+    fixed_anchors: list = []
+    for i, it in enumerate(left_hdr):
+        t_norm = _hai_compact(it["text"])
+        if t_norm in _san_fixed_norm:
+            label = _SAN_FIXED[_san_fixed_norm.index(t_norm)]
+        elif i < len(_SAN_FIXED):
+            label = _SAN_FIXED[i]
+        else:
+            label = it["text"].strip() or f"col{i + 1}"
+        fixed_anchors.append({"xc": it["xc"], "label": label})
+
+    # Fallback: if no fixed columns detected, estimate positions from layout
+    if not fixed_anchors:
+        n = len(_SAN_FIXED)
+        margin = max(5.0, first_date_xc * 0.04)
+        span = first_date_xc - margin
+        for i, label in enumerate(_SAN_FIXED):
+            fixed_anchors.append({"xc": margin + (i + 0.5) * span / n, "label": label})
+
+    # 4. Total column anchor: first item to the right of the last date col
+    total_anchor = None
+    right_hdr = sorted(
+        [it for it in items if abs(it["y"] - hdr_y) <= HDR_TOL and it["xc"] > last_date_xc + 15],
+        key=lambda a: a["xc"],
+    )
+    if right_hdr:
+        total_anchor = {"xc": right_hdr[0]["xc"], "label": right_hdr[0]["text"].strip() or "合計"}
+
+    # 5. Build complete anchor list
+    anchors = fixed_anchors + date_anchors
+    if total_anchor:
+        anchors.append(total_anchor)
+
+    if len(anchors) < 4:
         return None
 
     header = [a["label"] for a in anchors]
 
-    # x-tolerance for assigning items to column anchors (half a typical narrow cell)
-    tol = 60.0
+    # 6. Voronoi (midpoint) boundaries — every data item is always assigned
+    bounds = [-float("inf")]
+    for i in range(len(anchors) - 1):
+        bounds.append((anchors[i]["xc"] + anchors[i + 1]["xc"]) / 2.0)
+    bounds.append(float("inf"))
 
-    # Group non-header items by row (quantise y to nearest 15 px)
+    def _col(xc_val: float) -> int:
+        for i in range(len(anchors)):
+            if bounds[i] <= xc_val < bounds[i + 1]:
+                return i
+        return 0
+
+    # 7. Group data items by row (quantise y to 20 px, skip header)
     rows_map: dict = {}
     for it in items:
-        if abs(it["y"] - hdr_y) < 20:
+        if abs(it["y"] - hdr_y) <= HDR_TOL:
             continue
-        rk = round(it["y"] / 15) * 15
+        rk = round(it["y"] / 20) * 20
         rows_map.setdefault(rk, []).append(it)
 
     sheet_rows: list = [header]
     for rk in sorted(rows_map):
         cells = [""] * len(anchors)
         for it in rows_map[rk]:
-            best_i, best_d = -1, float("inf")
-            for i, a in enumerate(anchors):
-                d = abs(it["xc"] - a["xc"])
-                if d < best_d:
-                    best_d, best_i = d, i
-            if best_i >= 0 and best_d <= tol:
-                cells[best_i] = (cells[best_i] + " " + it["text"].strip()).strip()
+            t = it["text"].strip()
+            if not t:
+                continue
+            ci = _col(it["xc"])
+            cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
         if any(c.strip() for c in cells):
             sheet_rows.append(cells)
 
@@ -2387,10 +2449,21 @@ def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
     text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
     if not _should_extract_santoku(client_data, text):
         return
-    lines = (output.get("paddle") or {}).get("lines") or []
-    if not lines:
-        return
-    rows = _extract_santoku_rows(lines)
+
+    # Prefer native PDF word extraction (exact glyph positions, no OCR errors)
+    rows = None
+    pdf_path = str(output.get("_hai_pdf") or "")
+    if pdf_path:
+        pdf_lines = _hai_lines_from_pdf(pdf_path)
+        if pdf_lines:
+            rows = _extract_santoku_rows(pdf_lines)
+
+    # Fall back to PaddleOCR lines
+    if not rows:
+        ocr_lines = (output.get("paddle") or {}).get("lines") or []
+        if ocr_lines:
+            rows = _extract_santoku_rows(ocr_lines)
+
     if not rows:
         return
     output.setdefault("custom_sheets", []).append(
