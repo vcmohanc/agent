@@ -850,6 +850,12 @@ td{color:var(--muted)}
 }
 .modal-label small{font-weight:400;color:var(--muted)}
 .required{color:var(--danger)}
+.order-row-just-saved{
+  outline:2px solid var(--accent);
+  outline-offset:-2px;
+  background:rgba(37,99,235,.08) !important;
+  transition:background .4s ease, outline-color .4s ease;
+}
 .modal-input{
   width:100%;padding:8px 11px;
   border:1px solid var(--border);

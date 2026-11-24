@@ -48,15 +48,6 @@ const API_BASE = location.protocol === "file:" ? "http://localhost:8080" : "";
     });
   });
 
-  // After "Save to DB" the page reloads with this flag → auto-open 発注一覧
-  try {
-    const redirectTo = sessionStorage.getItem('ocr_post_redirect');
-    if (redirectTo) {
-      sessionStorage.removeItem('ocr_post_redirect');
-      const targetBtn = document.querySelector(`.nav-item[data-view="${redirectTo}"]`);
-      if (targetBtn) targetBtn.click();
-    }
-  } catch {}
 })();
 
 // ============================================================
@@ -8074,7 +8065,7 @@ document.getElementById("processBtn").addEventListener("click", async () => {
   const saveBtn = document.getElementById("saveDbBtn");
   if (saveBtn) {
     saveBtn.disabled = true;
-    saveBtn.textContent = "Save to DB";
+    saveBtn.textContent = "DBに保存";
     saveBtn.classList.remove("saved");
   }
   const dlTgl = document.getElementById("dlToggle");
@@ -8969,7 +8960,7 @@ function renderResults(res, opts = {}) {
   const saveBtn = document.getElementById("saveDbBtn");
   if (saveBtn) {
     saveBtn.disabled = !currentJobId;
-    saveBtn.textContent = "Save to DB";
+    saveBtn.textContent = "DBに保存";
     saveBtn.classList.remove("saved");
   }
   const dlToggle = document.getElementById("dlToggle");
@@ -8979,24 +8970,127 @@ function renderResults(res, opts = {}) {
   }
 }
 
+/** Fold open Excel-grid edits into the OCR result before DB save. */
+function _applyOpenXlsEditsToResult(result) {
+  if (!result || typeof result !== 'object') return result;
+  if (!Array.isArray(_xlsSheets) || !_xlsSheets.length) return result;
+  if (_xlsJobId && currentJobId && String(_xlsJobId) !== String(currentJobId)) return result;
+
+  const cleanSheets = _xlsSheets.map(s => ({
+    name: s.name,
+    rows: s.rows,
+    hasHeader: !!s.hasHeader,
+    headerIdx: s.headerIdx != null ? s.headerIdx : -1,
+    customHeaders: Array.isArray(s.customHeaders) ? s.customHeaders : [],
+    clientHeaders: Array.isArray(s.clientHeaders) ? s.clientHeaders : [],
+    clientHeadingId: s.clientHeadingId != null ? s.clientHeadingId : null,
+    headingBaseDate: s.headingBaseDate || null,
+  }));
+  result.custom_sheets = cleanSheets;
+
+  const fullTextSheet = cleanSheets.find(s => s.name === 'Full Text');
+  if (fullTextSheet && Array.isArray(fullTextSheet.rows)) {
+    result.fused_text = fullTextSheet.rows.map(r => (r || []).join('\t')).join('\n');
+  }
+
+  const tableSheets = cleanSheets.filter(s => s.name !== 'Full Text');
+  if (tableSheets.length > 0) {
+    const existingTables = Array.isArray(result.tables) ? result.tables : [];
+    result.tables = tableSheets.map((s, idx) => {
+      const existing = existingTables[idx] || {};
+      const rows = s.rows || [];
+      const cols = rows.length ? Math.max(...rows.map(r => (r || []).length), 0) : 0;
+      return {
+        ...existing,
+        caption: existing.caption || s.name,
+        data: rows,
+        shape: [rows.length, cols],
+      };
+    });
+  }
+
+  const selClient = (typeof _getXlsSelectedClient === 'function') ? _getXlsSelectedClient() : null;
+  if (selClient) {
+    result.client = {
+      id: selClient.id,
+      code: selClient.code,
+      name_ja: selClient.name_ja,
+      name_en: selClient.name_en,
+      header_row: selClient.header_row || 1,
+      heading_columns: selClient.heading_columns || '',
+    };
+  }
+  return result;
+}
+
+function _resolveSaveClientId(result) {
+  if (result?.client?.id) return Number(result.client.id);
+  const explicit = document.getElementById('resultsClientSelect')?.value
+    || document.getElementById('uploadClientSelect')?.value
+    || '';
+  if (explicit && !String(explicit).startsWith('__fmt__:')) return Number(explicit);
+  return null;
+}
+
+/** Soft-navigate to 発注一覧 and highlight the newly saved job (no page reload). */
+async function _goToOrderListAfterSave(savedJobId) {
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+  const navBtn = document.querySelector('.nav-item[data-view="order"]');
+  if (navBtn) navBtn.classList.add('active');
+  document.querySelectorAll('.view').forEach(v => v.classList.add('hidden'));
+  document.getElementById('viewOrder')?.classList.remove('hidden');
+
+  _orderLoaded = false;
+  await initOrderView();
+  if (typeof reloadOrderSheet === 'function') {
+    _orderLoaded = false;
+    await reloadOrderSheet();
+    _orderLoaded = true;
+  }
+
+  if (!savedJobId) return;
+  const row = document.querySelector(`#orderSheetBody tr[data-job-id="${CSS.escape(String(savedJobId))}"]`);
+  if (row) {
+    row.classList.add('order-row-just-saved');
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => row.classList.remove('order-row-just-saved'), 4000);
+  }
+}
+
 // Save to DB / Copy / Download buttons
 const saveDbBtn = document.getElementById("saveDbBtn");
 if (saveDbBtn) {
   saveDbBtn.addEventListener("click", async () => {
     if (!currentResult || !currentJobId) {
-      showToast("No extracted result to save.", true);
+      showToast("保存するOCR結果がありません。", true);
       return;
     }
+
+    // Always persist the latest spreadsheet edits (even if Excel Save was skipped).
+    currentResult = _applyOpenXlsEditsToResult({ ...currentResult });
+
+    const resolvedCid = _resolveSaveClientId(currentResult);
+    if (!resolvedCid || !(resolvedCid > 0)) {
+      showToast("取引先 (Client) を選択してから DB に保存してください（必須）", true);
+      document.getElementById('uploadClientSelect')?.focus();
+      return;
+    }
+
     saveDbBtn.disabled = true;
     const prevLabel = saveDbBtn.textContent;
-    saveDbBtn.textContent = "Saving…";
+    saveDbBtn.textContent = "保存中…";
 
     const filename = (selectedFile && selectedFile.name) || currentResult.filename || "unknown";
-    const explicitCid = document.getElementById("resultsClientSelect")?.value || document.getElementById("uploadClientSelect")?.value || "";
-    const resolvedCid = currentResult.client?.id
-      ? Number(currentResult.client.id)
-      : (explicitCid ? Number(explicitCid) : null);
-    const payload = { filename, engine: selectedEngine, client_id: resolvedCid, result: currentResult };
+    if (!currentResult.client || Number(currentResult.client.id) !== Number(resolvedCid)) {
+      const picked = (_xlsAllClients || []).find(c => String(c.id) === String(resolvedCid));
+      if (picked) currentResult.client = { ...picked };
+    }
+    const payload = {
+      filename,
+      engine: selectedEngine,
+      client_id: resolvedCid,
+      result: currentResult,
+    };
 
     async function doSave(base) {
       return fetch(`${base}/api/ocr/save/${encodeURIComponent(currentJobId)}`, {
@@ -9010,13 +9104,11 @@ if (saveDbBtn) {
       let r = await doSave(API_BASE);
 
       if (r.status === 503) {
-        // DB not connected — try to reconnect first
-        saveDbBtn.textContent = "Reconnecting…";
+        saveDbBtn.textContent = "再接続中…";
         const reconResp = await fetch(`${API_BASE}/api/db/reconnect`, { method: "POST" }).catch(() => null);
 
         if (!reconResp || reconResp.status === 404) {
-          // Old server without reconnect endpoint — try the new server on :8081 as fallback
-          saveDbBtn.textContent = "Trying alt server…";
+          saveDbBtn.textContent = "別サーバー…";
           const altBase = window.location.origin.replace(/:808\d$/, ":8081");
           try {
             const r2 = await doSave(altBase);
@@ -9028,7 +9120,7 @@ if (saveDbBtn) {
             }
           } catch {
             showToast(
-              "Database not connected. Run restart_server.bat, then try again.",
+              "データベースに接続できません。restart_server.bat を実行してから再試行してください。",
               true, 7000
             );
             saveDbBtn.textContent = prevLabel;
@@ -9038,12 +9130,12 @@ if (saveDbBtn) {
         } else {
           const recon = await reconResp.json().catch(() => null);
           if (!recon?.connected) {
-            showToast("Database reconnect failed. Make sure GodApp (MariaDB) is running.", true, 7000);
+            showToast("データベース再接続に失敗しました。MariaDB が起動しているか確認してください。", true, 7000);
             saveDbBtn.textContent = prevLabel;
             saveDbBtn.disabled = false;
             return;
           }
-          saveDbBtn.textContent = "Saving…";
+          saveDbBtn.textContent = "保存中…";
           r = await doSave(API_BASE);
         }
       }
@@ -9055,21 +9147,22 @@ if (saveDbBtn) {
       const saved = await r.json();
       if (saved.client) {
         currentResult.client = saved.client;
-        renderResults(currentResult, { preserveTab: true });
       }
+      if (typeof _markXlsDirty === 'function') _markXlsDirty(false);
+
       saveDbBtn.classList.add("saved");
-      saveDbBtn.textContent = "Saved ✓";
+      saveDbBtn.textContent = "保存済み ✓";
       const clientTxt = saved.client
-        ? ` → ${saved.client.name_ja} / ${saved.client.name_en}`
+        ? ` → ${saved.client.name_ja}${saved.client.name_en ? ' / ' + saved.client.name_en : ''}`
         : "";
-      showToast(`Saved "${saved.filename}" to database${clientTxt}`);
+      showToast(`「${saved.filename}」をDBに保存しました${clientTxt}`);
+
+      // Soft handoff to 発注一覧 (no full page reload — keeps session state).
       if (typeof window._onJobSaved === "function") window._onJobSaved(saved, currentResult);
-      await new Promise(r => setTimeout(r, 800));
-      try { sessionStorage.setItem('ocr_post_redirect', 'order'); } catch {}
-      location.reload();
+      await _goToOrderListAfterSave(saved.job_id);
     } catch (err) {
       saveDbBtn.textContent = prevLabel;
-      showToast("Save failed: " + err.message, true);
+      showToast("保存に失敗しました: " + err.message, true);
     } finally {
       saveDbBtn.disabled = false;
     }
@@ -9438,12 +9531,12 @@ async function dbFetch(path, opts) {
     });
   }
 
-  // Auto-refresh history when a job is saved to MySQL
+  // Auto-refresh history when a job is saved to MySQL.
+  // Navigation to 発注一覧 is handled by the Save button (no forced today-order jump / reload).
   const origSavedHandler = window._onJobSaved;
   window._onJobSaved = function(saved, ocrResult) {
     if (origSavedHandler) origSavedHandler(saved, ocrResult);
     setTimeout(() => { loadClients(); loadHistory(); }, 250);
-    if (ocrResult) _navigateToTodayOrder(ocrResult);
   };
 })();
 
