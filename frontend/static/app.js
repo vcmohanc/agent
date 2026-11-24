@@ -8946,14 +8946,17 @@ function renderResults(res, opts = {}) {
       _clientOcrTabBtn.setAttribute("aria-selected", "true");
       _clientOcrPanel.classList.remove("hidden");
     } else {
-      // Reset to Fused tab (default when no client extraction)
+      // Default to Tables tab when tables exist, otherwise Fused
+      const hasTablesData = Array.isArray(res.tables) && res.tables.length > 0;
+      const defaultTab = hasTablesData ? "tables" : "fused";
       document.querySelectorAll(".tab").forEach(t => {
-        const isFused = t.dataset.tab === "fused";
-        t.classList.toggle("active", isFused);
-        t.setAttribute("aria-selected", String(isFused));
+        const isDefault = t.dataset.tab === defaultTab;
+        t.classList.toggle("active", isDefault);
+        t.setAttribute("aria-selected", String(isDefault));
       });
       document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
-      document.getElementById("tab-fused").classList.remove("hidden");
+      const defaultPanel = document.getElementById("tab-" + defaultTab);
+      if (defaultPanel) defaultPanel.classList.remove("hidden");
     }
   }
   if (res.job_id) currentJobId = res.job_id;
