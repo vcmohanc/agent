@@ -3270,10 +3270,15 @@ function _renderTodayOcrList(result) {
 
     if (!filteredRows.length) continue;
 
-    // show 品名 column + date columns (or all columns if no date columns detected)
+    // show 品目/品名 + date columns (or all columns if no date columns detected)
     let visibleIndices;
     if (dateColIndices.length >= 2) {
-      const hinmeiIdx = headers ? headers.findIndex(h => String(h ?? '').replace(/\s/g, '').includes('品名')) : -1;
+      const hinmeiIdx = headers
+        ? headers.findIndex(h => {
+            const t = String(h ?? '').replace(/\s/g, '');
+            return t.includes('品目') || t.includes('品名') || t.includes('商品名');
+          })
+        : -1;
       visibleIndices = hinmeiIdx >= 0
         ? [hinmeiIdx, ...dateColIndices]
         : dateColIndices;
@@ -6580,38 +6585,59 @@ function _buildClientExtractedSheet(sheets, client) {
   }
 
   // 灰吹屋: the OCR sheet already has 品目…備考 + that week's date/変更 columns.
-  // Clone it for 発注書 — do NOT remap through a stale fixed-week client template
-  // (e.g. 10/12… onto an 11/9 sheet), which blanked A–H and scrambled dates.
+  // Always clone it for 発注書 — never remap through the fixed-only client
+  // template (8 cols), which would skip every delivery-date quantity.
   if (_isHaibukiyaClient(client)) {
     const haiSheet = sheets.find(s => s && /灰吹屋\s*OCR/.test(String(s.name || '')))
       || sheets.find(s => s && String(s.name || '').includes('灰吹屋'))
       || mainSheet;
     const haiRows = haiSheet?.rows;
     if (Array.isArray(haiRows) && haiRows.length > 1) {
-      const hdr = (haiRows[0] || []).map(c => String(c || ''));
-      const normH = s => String(s || '').replace(/[　\s]+/g, '').toLowerCase();
-      const hasItem = hdr.some(c => normH(c).includes('品目'));
-      const hasOrigin = hdr.some(c => normH(c) === '産地' || normH(c).startsWith('産地'));
-      if (hasItem && hasOrigin) {
-        const body = haiRows.slice(1).map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
-        const out = [hdr.slice(), ...body.filter(r => r.some(v => String(v).trim()))];
-        if (out.length > 1) {
-          const built = {
-            name: (client.name_ja || client.code || '') + ' 発注書',
-            rows: out,
-            hasHeader: true,
-            headerIdx: 0,
-            customHeaders: [],
-            clientHeaders: hdr.slice(),
-            clientHeadingId: client.id != null ? client.id : null,
-            headingBaseDate: null,
-          };
-          const iso = _detectSheetInitialIsoDate(built);
-          if (iso) built.headingBaseDate = iso;
-          return built;
+      const hdrIdx = (haiSheet.hasHeader && haiSheet.headerIdx >= 0) ? haiSheet.headerIdx : 0;
+      const hdr = (haiRows[hdrIdx] || []).map(c => String(c || ''));
+      const body = haiRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
+      // Prefer the sheet's own headers; if missing, keep any date/変更 cols from
+      // clientHeaders so quantities are never dropped.
+      let outHdr = hdr.slice();
+      if (!outHdr.some(c => _isDateColumn(c) || _parseWeekdayHeadingToken(c))) {
+        const ch = Array.isArray(haiSheet.clientHeaders) ? haiSheet.clientHeaders : [];
+        if (ch.some(c => _isDateColumn(c) || _parseWeekdayHeadingToken(c))) {
+          outHdr = ch.map(c => String(c || ''));
         }
       }
+      const width = Math.max(
+        outHdr.length,
+        ...body.map(r => r.length),
+        (Array.isArray(haiSheet.clientHeaders) ? haiSheet.clientHeaders.length : 0)
+      );
+      while (outHdr.length < width) outHdr.push('');
+      const outBody = body
+        .map(r => {
+          const row = r.slice();
+          while (row.length < width) row.push('');
+          return row;
+        })
+        .filter(r => r.some(v => String(v).trim()));
+      if (outBody.length) {
+        const built = {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [outHdr, ...outBody],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: outHdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+          headingBaseDate: null,
+        };
+        const iso = _detectSheetInitialIsoDate(built);
+        if (iso) built.headingBaseDate = iso;
+        return built;
+      }
     }
+    // Do not fall through to the fixed-column remapper — that drops date qty.
+    return null;
   }
 
   const rows = mainSheet.rows;
@@ -6700,14 +6726,25 @@ function _buildClientExtractedSheet(sheets, client) {
     });
   };
 
-  const outRows = [cols.slice()];
+  // Append source date/変更 columns the client template omitted so quantities
+  // are never skipped when heading_columns is fixed-fields-only.
+  const mappedSrc = new Set(colIndices.filter(ci => ci >= 0));
+  const extraDateIdx = [];
+  hdrRow.forEach((cell, ci) => {
+    if (mappedSrc.has(ci)) return;
+    if (_isDateColumn(cell) || _parseWeekdayHeadingToken(cell)) extraDateIdx.push(ci);
+  });
+  const outHeader = cols.slice().concat(extraDateIdx.map(ci => hdrRow[ci]));
+  const outIndices = colIndices.concat(extraDateIdx);
+
+  const outRows = [outHeader];
   const clientBlob = `${client.code || ''} ${client.name_ja || ''} ${client.name_en || ''}`.toLowerCase();
   const isWald = /wald|ワルド|ワールドデリカ|worlddelica/.test(clientBlob);
   const dateCol = isWald ? colNormsMap.findIndex(c => c.includes('納品日') || c.includes('日付')) : -1;
   let carriedDate = '';
 
   for (let ri = hdrIdx + 1; ri < rows.length; ri++) {
-    const outRow = colIndices.map(ci => ci >= 0 ? String(rows[ri][ci] || '') : '');
+    const outRow = outIndices.map(ci => ci >= 0 ? String(rows[ri][ci] || '') : '');
     if (outRow.every(v => !v.trim())) continue;
 
     if (isWald && dateCol >= 0) {
@@ -6739,8 +6776,8 @@ function _buildClientExtractedSheet(sheets, client) {
     hasHeader: true,
     headerIdx: 0,
     customHeaders: [],
-    clientHeaders: [],
-    clientHeadingId: null,
+    clientHeaders: outHeader.slice(),
+    clientHeadingId: client.id != null ? client.id : null,
   };
 }
 
