@@ -175,10 +175,10 @@ const TODAY_ORDER_FORMATS = {
     defaultDate: '2026-09-21',
     titleMatch: 'プロップスジャパン',
   },
-  // Matches national_azabu_order.xlsx: no 栽培区分, no 変更 twins, 備考 last.
+  // User sample: 8 fixed (incl 栽培区分 + 備考) then Mon–Sat (no 変更 twins).
   national_azabu: {
-    cols: 13,
-    dayStartCol: 6,
+    cols: 14,
+    dayStartCol: 8,
     dayStep: 1,
     storageKey: 'ocr_today_order_sheet_v1_national_azabu',
     legacyStorageKey: null,
@@ -719,20 +719,19 @@ function _createTodayOrderInitialRows(fmt = _todayOrderCurrentFormat) {
     const rows = [
       { type: 'title',    cells: pad('発注書　ナショナル麻布株式会社 御中（発注分のみ）') },
       { type: 'meta',     cells: pad('青果部 沖津様　／　発注先：㈱ベジコープ（FAX 03-6808-0900）') },
-      { type: 'meta',     cells: pad('見積期間：2026年10月19日（月）〜10月24日（土）販売分　／　単価は税別　／　作成：2026年10月13日 内藤 渉') },
+      { type: 'meta',     cells: pad('見積期間：2026年9月21日（月）〜9月26日（土）販売分　／　単価は税別') },
       { type: 'spacer',   cells: Array(ncols).fill('') },
-      // Same column order as national_azabu_order.xlsx (no 栽培区分 / no 変更).
-      { type: 'header',   cells: ['品目', '産地', '規格・入数', '単価/p', '単価/cs', 'JANコード', '10/19\n月', '10/20\n火', '10/21\n水', '10/22\n木', '10/23\n金', '10/24\n土', '備考・産地状況'] },
+      // User sample: 栽培区分 + 備考 before Mon–Sat (no 変更 twins).
+      { type: 'header',   cells: ['品目', '産地', '栽培区分', '規格・入数', '単価/p（税別）', '単価/CS', 'JANコード', '備考・今週の産地状況', '9/21\n月', '9/22\n火', '9/23\n水', '9/24\n木', '9/25\n金', '9/26\n土'] },
+      { type: 'category', cells: pad('葉菜類') },
+      { type: 'item',     cells: ['ほうれん草', '千葉・群馬', '有機農産物', '200g/10p', '195', '1,950', '4514811010012', '', '', '1cs', '', '1cs', '1cs', ''] },
+      { type: 'item',     cells: ['水菜', '千葉・群馬', '有機農産物', '150g/10p', '165', '1,650', '4514811010524', '生育不良により、一時休止です。', '', '', '', '', '', ''] },
       { type: 'category', cells: pad('果菜類') },
-      { type: 'item',     cells: ['ズッキーニ', '長野', '1本/10p', '250', '2,500', '4514811010289', '', '1cs', '', '1cs', '', '1cs', ''] },
-      { type: 'item',     cells: ['イエローズッキーニ', '長野', '1本/10p', '190', '1,900', '4514811011460', '', '1cs', '', '', '', '1cs', ''] },
+      { type: 'item',     cells: ['ズッキーニ', '長野', '有機農産物', '1本/10p', '250', '2,500', '4514811010289', '', '', '1cs', '', '1cs', '', '1cs'] },
       { type: 'category', cells: pad('根菜類') },
-      { type: 'item',     cells: ['人参', '青森・北海道・山梨', '400g/18p', '220', '3,960', '4514811010111', '', '1cs', '', '1cs', '1cs', '1cs', ''] },
-      { type: 'item',     cells: ['にんにく', '栃木', '1コ/10p', '198', '1,980', '4514811011187', '1cs', '1cs', '', '1cs', '1cs', '1cs', ''] },
-      { type: 'category', cells: pad('果物類') },
-      { type: 'item',     cells: ['レモン', '熊本', '2コ/10p', '245', '2,450', '4514811010678', '1cs', '', '', '', '', '', ''] },
+      { type: 'item',     cells: ['人参', '青森・北海道', '有機農産物', '400g/18p', '220', '3,960', '4514811010111', '', '', '1cs', '', '1cs', '1cs', '1cs'] },
       { type: 'spacer',   cells: Array(ncols).fill('') },
-      { type: 'note',     cells: pad('※ 発注数の単位はケース（cs）。10/21（水）は納品なし（グレー）。') },
+      { type: 'note',     cells: pad('※ 発注数の単位はケース（cs）。グレー斜線は納品なし。') },
       { type: 'note',     cells: pad('※ 発注数の入っている品目のみ表示（発注なし・休止の品目は省略）。') },
     ];
     for (let i = 0; i < 4; i++) {
@@ -4457,11 +4456,10 @@ let _clientsSort       = { col: 'code', dir: 1 };
 let _clientHeadingTarget = null;
 
 const HEADING_PRESETS = {
-  // Fixed fields only (matches national_azabu_order.xlsx — no 栽培区分).
-  // Mon–Sat qty + 備考 come from each OCR week (no 変更 twins).
+  // Fixed fields from user sample (備考 before dates). Mon–Sat from OCR / 基準日.
   national: {
     row: 1,
-    columns: '品目, 産地, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・産地状況'
+    columns: '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・今週の産地状況'
   },
   fusui: {
     row: 8,
@@ -5041,8 +5039,7 @@ function _applyClientHeadingToSheet(sheet, client) {
     let merged = srcHdr.map(c => _formatHeadingWithDate(String(c || ''), sheet));
     // If sheet still lacks fixed names, overlay fixed left labels from client config.
     const fixedLeft = cols.filter(c =>
-      !_parseWeekdayHeadingToken(c) && !_isDateColumn(c)
-      && !/備考/.test(c) && !/栽培区分/.test(c) && !/変更/.test(c)
+      !_parseWeekdayHeadingToken(c) && !_isDateColumn(c) && !/変更/.test(c)
     );
     for (let i = 0; i < fixedLeft.length && i < merged.length; i++) {
       if (!_isDateColumn(merged[i]) && !_parseWeekdayHeadingToken(merged[i]) && !/備考/.test(merged[i])) {
@@ -6889,9 +6886,8 @@ function _natCleanCell(header, value) {
 }
 
 /**
- * Ensure National Mon–Sat qty columns exist (before 備考).
- * Client Heading is fixed-only — without this, date cols never appear.
- * Labels use sheet.headingBaseDate / 基準日 when available (e.g. 9/21（月）).
+ * Ensure National Mon–Sat qty columns exist AFTER 備考 (user sample layout).
+ * 品目|産地|栽培区分|規格|単価/p|単価/CS|JAN|備考|9/21(月)…9/26(土)
  */
 function _natEnsureWeekDateColumns(headers, bodyRows = [], isoBase = null) {
   const hdrs = Array.isArray(headers) ? headers.map(c => String(c || '')) : [];
@@ -6917,29 +6913,18 @@ function _natEnsureWeekDateColumns(headers, bodyRows = [], isoBase = null) {
     return { headers: hdrs, rows: body, injected: false };
   }
 
-  let janI = hdrs.findIndex(h => /jan/i.test(h));
+  // Insert AFTER 備考 (sample). Append at end if 備考 missing.
   let noteI = hdrs.findIndex(h => /備考/.test(h));
-  if (noteI < 0) noteI = hdrs.length;
-  const insertAt = (janI >= 0 && noteI > janI) ? janI + 1 : (noteI >= 0 ? noteI : hdrs.length);
+  const insertAt = noteI >= 0 ? noteI + 1 : hdrs.length;
   const labels = _natWeekDateLabels(isoBase, dows);
-
-  let newHdr;
-  let newBody;
-  if (janI >= 0 && noteI > janI) {
-    newHdr = [...hdrs.slice(0, janI + 1), ...labels, ...hdrs.slice(noteI)];
-    newBody = body.map(r => {
-      const prefix = r.slice(0, janI + 1);
-      while (prefix.length < janI + 1) prefix.push('');
-      return [...prefix, ...labels.map(() => ''), ...r.slice(noteI)];
-    });
-  } else {
-    newHdr = [...hdrs.slice(0, insertAt), ...labels, ...hdrs.slice(insertAt)];
-    newBody = body.map(r => {
-      const row = r.slice();
-      while (row.length < insertAt) row.push('');
-      return [...row.slice(0, insertAt), ...labels.map(() => ''), ...row.slice(insertAt)];
-    });
-  }
+  const newHdr = [...hdrs.slice(0, insertAt), ...labels, ...hdrs.slice(insertAt).filter(h =>
+    !_isDateColumn(h) && !_parseWeekdayHeadingToken(h)
+  )];
+  const newBody = body.map(r => {
+    const row = r.slice();
+    while (row.length < insertAt) row.push('');
+    return [...row.slice(0, insertAt), ...labels.map(() => ''), ...row.slice(insertAt)];
+  });
   return { headers: newHdr, rows: newBody, injected: true };
 }
 

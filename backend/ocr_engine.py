@@ -1031,6 +1031,17 @@ def _nat_is_date_header(text: str) -> bool:
 
 _NAT_WEEKDAYS = ("月", "火", "水", "木", "金", "土")
 _NAT_MULTI_WDAY_RE = re.compile(r"[（(]?[月火水木金土][）)]?")
+# User sample (14 cols): fixed left + 備考, then Mon–Sat qty (no 変更 twins).
+_NAT_FIXED_HEADERS = [
+    "品目",
+    "産地",
+    "栽培区分",
+    "規格・入数",
+    "単価/p（税別）",
+    "単価/CS",
+    "JANコード",
+    "備考・今週の産地状況",
+]
 
 
 def _nat_weekdays_in_text(text: str) -> list[str]:
@@ -1043,12 +1054,35 @@ def _nat_weekdays_in_text(text: str) -> list[str]:
     return found
 
 
-def _nat_inject_missing_date_columns(headers: list, body_rows: list) -> tuple[list, list]:
-    """Ensure Mon–Sat qty columns exist between JAN and 備考.
+def _nat_header_role(text: str) -> str:
+    t = _nat_compact(text).lower()
+    if not t:
+        return ""
+    if "品目" in t:
+        return "item"
+    if "産地" in t and "状況" not in t and "備考" not in t:
+        return "origin"
+    if "栽培" in t:
+        return "cult"
+    if "規格" in t or "入数" in t:
+        return "spec"
+    if "単価" in t and ("/p" in t or "ｐ" in t or "税" in t or t.endswith("単価/p") or "/p" in text.lower()):
+        return "price_p"
+    if "単価" in t and ("cs" in t or "ｃｓ" in t or "/c" in t):
+        return "price_cs"
+    if "単価" in t:
+        return "price_p"
+    if "jan" in t:
+        return "jan"
+    if "備考" in t or ("産地" in t and "状況" in t):
+        return "note"
+    if _nat_is_date_header(text) or len(_nat_weekdays_in_text(text)) >= 1:
+        return "date"
+    return ""
 
-    National PDFs often OCR the weekday sub-header as one jammed cell under 備考,
-    so Client Heading (fixed-only) would otherwise show zero date columns.
-    """
+
+def _nat_inject_missing_date_columns(headers: list, body_rows: list) -> tuple[list, list]:
+    """Ensure Mon–Sat qty columns exist AFTER 備考 (sample layout)."""
     hdrs = [str(h or "") for h in headers]
     # Expand a single jammed weekday cell into 6 columns.
     for i, h in enumerate(list(hdrs)):
@@ -1067,57 +1101,115 @@ def _nat_inject_missing_date_columns(headers: list, body_rows: list) -> tuple[li
     if len(date_idxs) >= 4:
         return hdrs, body_rows
 
-    jan_i = next((i for i, h in enumerate(hdrs) if "jan" in h.lower()), -1)
-    note_i = next((i for i, h in enumerate(hdrs) if "備考" in h), len(hdrs))
-    insert_at = note_i if note_i > max(jan_i, 0) else (jan_i + 1 if jan_i >= 0 else len(hdrs))
-    # Don't insert on top of existing sparse date cols — replace gap between JAN and 備考.
-    keep_prefix = hdrs[: insert_at]
-    keep_suffix = hdrs[insert_at:]
-    # Drop leftover non-date junk between JAN and 備考 that isn't fixed-field.
-    if jan_i >= 0:
-        keep_prefix = hdrs[: jan_i + 1]
-        mid = hdrs[jan_i + 1: note_i if note_i > jan_i else len(hdrs)]
-        mid_dates = [h for h in mid if _nat_is_date_header(h)]
-        keep_suffix = hdrs[note_i:] if note_i > jan_i else []
-        if len(mid_dates) >= 4:
-            return hdrs, body_rows
-        insert_at = jan_i + 1
-        # Rebuild body: keep cols 0..jan, skip mid, keep note onwards
+    note_i = next((i for i, h in enumerate(hdrs) if "備考" in h), -1)
+    labels = [f"（{d}）" for d in _NAT_WEEKDAYS]
+    if note_i >= 0:
+        # Dates go after 備考 (user sample / Haibukiya-like order).
+        insert_at = note_i + 1
+        # Drop any stray mid dates already between fixed and 備考.
+        new_hdrs = hdrs[:insert_at] + labels + [
+            h for h in hdrs[insert_at:] if not _nat_is_date_header(h)
+        ]
         new_body = []
         for r in body_rows:
             row = list(r) if isinstance(r, (list, tuple)) else []
-            prefix = row[: jan_i + 1]
-            suffix = row[note_i:] if note_i <= len(row) else []
-            while len(prefix) < jan_i + 1:
-                prefix.append("")
-            new_body.append(prefix + [""] * 6 + suffix)
-        labels = [f"（{d}）" for d in _NAT_WEEKDAYS]
-        return keep_prefix + labels + keep_suffix, new_body
+            while len(row) < insert_at:
+                row.append("")
+            suffix = [row[i] for i in range(insert_at, len(row)) if i >= len(hdrs) or not _nat_is_date_header(hdrs[i])]
+            # Simpler: keep prefix through 備考, then 6 blanks, then non-date suffix cells
+            prefix = row[:insert_at]
+            rest = row[insert_at:]
+            new_body.append(prefix + [""] * 6 + rest)
+        # Align body width to headers
+        width = len(new_hdrs)
+        new_body = [(r + [""] * width)[:width] for r in new_body]
+        return new_hdrs, new_body
 
-    labels = [f"（{d}）" for d in _NAT_WEEKDAYS]
-    new_hdrs = hdrs[:insert_at] + labels + hdrs[insert_at:]
+    # No 備考 — append dates at end
+    new_hdrs = hdrs + labels
     new_body = []
     for r in body_rows:
         row = list(r) if isinstance(r, (list, tuple)) else []
-        while len(row) < insert_at:
-            row.append("")
-        new_body.append(row[:insert_at] + [""] * 6 + row[insert_at:])
+        new_body.append(row + [""] * 6)
     return new_hdrs, new_body
+
+
+def _nat_canonicalize_rows(headers: list, body_rows: list) -> tuple[list, list]:
+    """Map OCR columns onto the sample 14-col National order.
+
+    品目|産地|栽培区分|規格・入数|単価/p|単価/CS|JAN|備考|Mon…Sat
+    """
+    hdrs = [str(h or "") for h in headers]
+    roles = [_nat_header_role(h) for h in hdrs]
+    role_to_idx: dict = {}
+    for i, role in enumerate(roles):
+        if not role or role == "date":
+            continue
+        role_to_idx.setdefault(role, i)
+
+    date_src = [i for i, role in enumerate(roles) if role == "date"]
+    # Also treat weekday-only headers as dates
+    if len(date_src) < 4:
+        date_src = [i for i, h in enumerate(hdrs) if _nat_is_date_header(h) and "備考" not in h]
+
+    out_hdrs = list(_NAT_FIXED_HEADERS)
+    if len(date_src) >= 4:
+        # Keep up to 6 date labels from OCR (skip 変更)
+        date_labels = []
+        for i in date_src:
+            if "変更" in hdrs[i]:
+                continue
+            date_labels.append(hdrs[i])
+            if len(date_labels) >= 6:
+                break
+        while len(date_labels) < 6:
+            date_labels.append(f"（{_NAT_WEEKDAYS[len(date_labels)]}）")
+        out_hdrs = out_hdrs + date_labels[:6]
+    else:
+        out_hdrs = out_hdrs + [f"（{d}）" for d in _NAT_WEEKDAYS]
+
+    fixed_roles = ["item", "origin", "cult", "spec", "price_p", "price_cs", "jan", "note"]
+    out_body = []
+    for r in body_rows:
+        row = list(r) if isinstance(r, (list, tuple)) else []
+        cells = []
+        for role in fixed_roles:
+            src = role_to_idx.get(role, -1)
+            cells.append(str(row[src] if 0 <= src < len(row) else "") or "")
+        # Split 産地+有機農産物 when 栽培区分 empty
+        if cells[2] == "" and cells[1]:
+            m = re.search(r"(有機農産物|特別栽培|慣行栽培|転換中)", cells[1])
+            if m:
+                cells[2] = m.group(1)
+                cells[1] = cells[1][: m.start()].strip(" ・/")
+        for i, src_i in enumerate(date_src[:6]):
+            if "変更" in hdrs[src_i]:
+                continue
+            val = str(row[src_i] if src_i < len(row) else "") or ""
+            cells.append(val)
+        while len(cells) < len(out_hdrs):
+            cells.append("")
+        # Clean
+        for i, h in enumerate(out_hdrs):
+            cells[i] = _nat_clean_cell(h, cells[i])
+        # Blank JP bleed in date cols
+        for i in range(8, len(out_hdrs)):
+            if cells[i] and _JP_CHAR.search(_nat_compact(cells[i])):
+                cells[i] = ""
+        out_body.append(cells[: len(out_hdrs)])
+
+    # If OCR had no date sources, still inject empty Mon–Sat after 備考
+    if len(date_src) < 4:
+        out_hdrs, out_body = _nat_inject_missing_date_columns(out_hdrs[:8], out_body)
+    return out_hdrs, out_body
 
 
 def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     """Extract ナショナル麻布 order rows from PaddleOCR lines.
 
-    Separate client from 灰吹屋. National printed layout
-    (matches national_azabu_order.xlsx — NOT Haibukiya):
-      品目 | 産地 | 規格・入数 | 単価/p | 単価/cs | JAN
-      | Mon…Sat qty (one col per day — no 変更 twin) | 備考
-    (No 栽培区分 column — that Haibukiya field shifts every National value left.)
-
-    Same OCR behaviors as Haibukiya (clean JAN/prices, skip bleed), adapted
-    to National's column order. The sheet is a 2-column page layout; generic
-    bbox merges can put a right-side product name into a date cell — blank
-    those JP-contaminated qty cells only.
+    User sample layout (14 cols — same fixed block as 灰吹屋, but NO 変更 twins):
+      品目 | 産地 | 栽培区分 | 規格・入数 | 単価/p | 単価/CS | JAN | 備考
+      | 9/21(月) … 9/26(土) qty (1cs / 2cs)
     """
     lines = output.get("paddle", {}).get("lines", [])
     if not lines:
@@ -1142,6 +1234,28 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     if n_cols < 6:
         return None
 
+    # Merge next row if it is only weekday / 数量 / 変更 sub-labels under dates.
+    if header_idx + 1 < len(rows):
+        nxt = rows[header_idx + 1]
+        nxt_txt = "".join(it["text"] for it in nxt)
+        if re.fullmatch(r"[\s（）()月火水木金土日数量変更]*", nxt_txt) and any(
+            ch in nxt_txt for ch in _NAT_WEEKDAYS
+        ):
+            for w in nxt:
+                compact = _nat_compact(w["text"])
+                wd = next((ch for ch in _NAT_WEEKDAYS if ch in compact), "")
+                if not wd or len(compact) > 6:
+                    continue
+                best = min(
+                    range(len(header_items)),
+                    key=lambda i: abs(header_items[i].get("x", 0) - w.get("x", 0)),
+                )
+                ht = str(header_items[best].get("text") or "")
+                if wd in ht:
+                    continue
+                if _nat_is_date_header(ht) or re.search(r"\d", ht):
+                    header_items[best]["text"] = f"{ht}（{wd}）" if ht else f"（{wd}）"
+
     col_xls = [item.get("xl", item["x"]) for item in header_items]
     bounds: list = []
     for i in range(len(col_xls) - 1):
@@ -1154,54 +1268,32 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
                 return i
         return len(bounds) - 1
 
-    headers = [str(item["text"] or "").strip() for item in header_items]
-    jan_col_idx = next(
-        (i for i, h in enumerate(headers) if "jan" in h.lower()),
-        -1,
-    )
-    note_col_idx = next(
-        (i for i, h in enumerate(headers) if "備考" in h),
-        n_cols - 1,
-    )
-    # Date/qty columns sit after JAN and before 備考 (National: no 変更 twins).
-    qty_col_start = (jan_col_idx + 1) if jan_col_idx >= 0 else min(7, max(0, note_col_idx))
-    qty_col_end = note_col_idx if note_col_idx > qty_col_start else n_cols - 1
-    date_idxs = list(range(qty_col_start, qty_col_end))
-    if not date_idxs:
-        date_idxs = [i for i, h in enumerate(headers) if _nat_is_date_header(h)]
-
-    sheet_rows = [headers]
-
+    raw_headers = [str(item["text"] or "").strip() for item in header_items]
+    raw_body = []
     for row in rows[header_idx + 1:]:
+        # Skip pure weekday/数量/変更 sub-header rows
+        joined = "".join(it["text"] for it in row)
+        if re.fullmatch(r"[\s（）()月火水木金土日数量変更]*", joined) and any(
+            ch in joined for ch in _NAT_WEEKDAYS
+        ):
+            continue
         cells = [""] * n_cols
         for item in row:
             ci = _col(item.get("xl", item["x"]))
             if ci < n_cols:
                 t = item["text"].strip()
                 cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
-
         if not any(c.strip() for c in cells):
             continue
+        raw_body.append(cells)
 
-        for ci in date_idxs:
-            if cells[ci] and _JP_CHAR.search(_nat_compact(cells[ci])):
-                cells[ci] = ""
-
-        for i, h in enumerate(headers):
-            cells[i] = _nat_clean_cell(h, cells[i])
-
-        sheet_rows.append(cells)
-
-    if len(sheet_rows) <= 1:
+    if not raw_body:
         return None
 
-    # National PDFs often OCR weekday labels as one jammed cell — expand to Mon–Sat
-    # columns so 発注書 / Client Heading cannot drop the week.
-    body = sheet_rows[1:]
-    headers, body = _nat_inject_missing_date_columns(headers, body)
+    headers, body = _nat_canonicalize_rows(raw_headers, raw_body)
     sheet_rows = [headers] + body
 
-    logger.info("ナショナル麻布 OCR: extracted %d data rows with %d columns", len(sheet_rows) - 1, len(headers))
+    logger.info("ナショナル麻布 OCR: extracted %d data rows with %d columns", len(body), len(headers))
     sheet = {
         "name": "ナショナル麻布 OCR",
         "rows": sheet_rows,
@@ -1211,7 +1303,7 @@ def _extract_national_azabu_rows(output: dict) -> Optional[dict]:
     }
     output["national_extracted_rows"] = [
         {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
-        for row in sheet_rows[1:]
+        for row in body
     ]
     return sheet
 

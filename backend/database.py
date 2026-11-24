@@ -1813,24 +1813,22 @@ def _migrate():
                )
             """
         )
-        # ナショナル (separate client): match national_azabu_order.xlsx —
-        # 品目/産地/規格/単価/JAN + 備考 (NO 栽培区分). Dates come from OCR week.
-        # Always rewrite Haibukiya-shaped templates (栽培区分 / 要望 / 変更 / week).
+        # ナショナル: user sample fixed fields (incl 栽培区分 + 備考). Dates from OCR.
+        # Drop stale templates that embed week dates / 要望 / 変更 twins.
         cur.execute(
             """
             UPDATE ocr_clients
                SET header_row = 1,
-                   heading_columns = '品目, 産地, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・産地状況'
+                   heading_columns = '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・今週の産地状況'
              WHERE code = 'national'
                AND (
                     heading_columns IS NULL OR heading_columns = ''
                     OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-                    OR heading_columns LIKE '%栽培区分%'
                     OR heading_columns LIKE '%要望%'
                     OR heading_columns LIKE '%変更%'
                     OR heading_columns LIKE '品目%備考%9/%'
                     OR heading_columns LIKE '品目%備考%10/%'
-                    OR heading_columns LIKE '%今週の産地状況%'
+                    OR heading_columns NOT LIKE '%栽培区分%'
                )
             """
         )
