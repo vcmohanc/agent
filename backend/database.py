@@ -1795,15 +1795,11 @@ def _migrate():
              WHERE code = 'national'
             """
         )
-        # 千葉_群馬週間発注書: skip rows whose cells contain 箱休止 (space-insensitive).
+        # 千葉_群馬週間発注書: skip summary / logistics / FAX-note rows.
         cur.execute(
             """
             UPDATE ocr_clients
-               SET skip_patterns = CASE
-                     WHEN skip_patterns IS NULL OR TRIM(skip_patterns) = '' THEN '箱休止'
-                     WHEN skip_patterns NOT LIKE '%箱休止%' THEN CONCAT(skip_patterns, ',箱休止')
-                     ELSE skip_patterns
-                   END
+               SET skip_patterns = '箱休止,千葉経由,箱数,ピノファーム,別途FAX'
              WHERE code = 'chiba santoku'
                 OR name_ja LIKE '%千葉_群馬週間発注書%'
                 OR name_ja LIKE '%千葉・群馬週間発注書%'

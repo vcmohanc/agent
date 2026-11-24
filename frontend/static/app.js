@@ -6182,8 +6182,8 @@ function _renderXlsGrid(sheet) {
   // 灰吹屋 / ナショナル / 千葉_群馬週間発注書: hide rows with no qty in any date column.
   const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || '')) || _isChibaGunmaSheet;
   const _shouldHideRow = (rowCells) => {
-    // 千葉_群馬: any 「箱休止」 cell → drop the whole row.
-    if (_isChibaGunmaSheet && _rowHasHakokyuushi(rowCells)) return true;
+    // 千葉_群馬: 箱休止 / 千葉経由 / 箱数 / ピノファーム FAX note → drop the whole row.
+    if (_isChibaGunmaSheet && _chibaGunmaShouldSkipRow(rowCells)) return true;
     if (_dateColIndices.length < 2) return false;
     const name0 = String(rowCells[0] ?? '').trim();
     // Skip section banners (葉物類 / 根菜類 / …) — no product / date data.
@@ -6625,16 +6625,33 @@ function _normSkipCellText(s) {
   return String(s || '').replace(/[　\s]+/g, '').toLowerCase();
 }
 
-/** True when any cell is 箱休止 / 箱 休止 (OCR often drops the space). */
-function _rowHasHakokyuushi(rowCells) {
-  return (rowCells || []).some(c => _normSkipCellText(c).includes('箱休止'));
+/** Tokens that mean the whole 千葉_群馬 row should be dropped (space/hyphen insensitive). */
+const _CHIBA_GUNMA_SKIP_TOKENS = [
+  '箱休止',
+  '千葉経由',
+  '箱数',
+  'ピノファーム',
+  'ピノファ-ム',
+  'ピノファ',
+  '別途fax',
+  '別途ｆａｘ',
+  '発注書を別途',
+];
+
+/** True when any cell matches 箱休止 / 千葉経由 / 箱数 / ピノファーム FAX note, etc. */
+function _chibaGunmaShouldSkipRow(rowCells) {
+  const cells = (rowCells || []).map(c => _normSkipCellText(c)).filter(Boolean);
+  if (!cells.length) return false;
+  return cells.some(cell =>
+    _CHIBA_GUNMA_SKIP_TOKENS.some(tok => cell.includes(_normSkipCellText(tok)))
+  );
 }
 
 function _chibaGunmaDateValueBlank(v) {
   const raw = String(v ?? '').trim();
   if (!raw || raw === '0' || raw === '-' || raw === '変更') return true;
   const n = _normSkipCellText(raw);
-  return n === '箱休止' || n === '休止';
+  return n === '箱休止' || n === '休止' || n === '千葉経由' || n.includes('箱数');
 }
 
 /**
@@ -7055,9 +7072,10 @@ function _buildClientExtractedSheet(sheets, client) {
       continue;
     }
 
-    // 千葉_群馬週間発注書: drop 箱休止 rows and rows with no Mon–Sat qty.
+    // 千葉_群馬週間発注書: drop 箱休止 / 千葉経由 / 箱数 / ピノファーム note
+    // and rows with no Mon–Sat qty.
     if (_isChibaGunmaWeeklyClient(client)) {
-      if (_rowHasHakokyuushi(outRow)) continue;
+      if (_chibaGunmaShouldSkipRow(outRow)) continue;
       const dateIdxs = outHeader
         .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
         .filter(i => i >= 0);
