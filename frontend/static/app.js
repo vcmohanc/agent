@@ -165,7 +165,6 @@ const TODAY_FMT_LABELS = {
   props_japan: 'プロップスジャパン 注文書',
   national_azabu: 'ナショナル麻布 発注書',
   fusui: '風水プロジェクト 発注書',
-  nanohana: 'なのはな生協 発注書',
   greenworld: 'グリーンワールド 発注書',
   rosen: 'ローゼン 発注リスト',
   worlddelica: 'ワールドデリカ 発注書',
@@ -234,19 +233,6 @@ const TODAY_ORDER_FORMATS = {
     defaultDate: '2026-10-26',
     titleMatch: '築地',
   },
-  nanohana: {
-    cols: 16,
-    dayStartCol: 6,
-    dayStep: 2,
-    dayCount: 5,
-    storageKey: 'ocr_today_order_sheet_v4_nanohana',
-    legacyStorageKey: null,
-    xlsxFile: 'nanohana_order.xlsx',
-    downloadName: '発注書_なのはな生活協同組合.xlsx',
-    csvName: 'なのはな生活協同組合_発注書.csv',
-    defaultDate: '2026-11-04',
-    titleMatch: 'なのはな',
-  },
   fusui: {
     cols: 7,
     dayStartCol: null,
@@ -311,27 +297,6 @@ const TODAY_ORDER_FORMATS = {
     titleMatch: '常総生協',
   },
 };
-const _nanaBlankDays = () => ({ cp: ['','','','',''], qty: ['','','','',''] });
-const TODAY_NANOHANA_PRESETS = [
-  { orderNo: '648',    toku: '', name: '有機じゃが芋',        spec: '600g',   price: '230.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '650',    toku: '', name: '有機玉ねぎ',          spec: '600g',   price: '230.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '658',    toku: '', name: '有機ルッコラ',        spec: '50g',    price: '120.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '665',    toku: '', name: '有機生しい茸（菌床）', spec: '90g',    price: '178.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '666',    toku: '', name: '有機きくらげ',        spec: '60g',    price: '147.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '667',    toku: '', name: '有機たもぎたけ',      spec: '100g',   price: '210.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '668',    toku: '', name: 'じゃが芋',            spec: '500g',   price: '165.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '669',    toku: '', name: 'じゃが芋',            spec: '1kg',    price: '280.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '672',    toku: '', name: '玉ねぎ',              spec: '500g',   price: '165.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '673',    toku: '', name: '玉ねぎ',              spec: '1kg',    price: '265.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '675',    toku: '', name: 'ごぼう（カット）',    spec: '200g',   price: '160.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '680',    toku: '', name: '大根（カット）',      spec: '1本分',  price: '180.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '681',    toku: '', name: '大根（ハーフ）',      spec: '1/2本',  price: '120.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '687',    toku: '', name: '白菜',                spec: '1個',    price: '290.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '688',    toku: '', name: 'ミニ白菜',            spec: '1個',    price: '155.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '689',    toku: '', name: 'キャベツ',            spec: '1個',    price: '190.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '705',    toku: '', name: '葉ねぎ',              spec: '100g',   price: '130.0', irisu: '', ..._nanaBlankDays() },
-  { orderNo: '199401', toku: '', name: '長ねぎ（カット）',    spec: '300g',   price: '280.0', irisu: '', ..._nanaBlankDays() },
-];
 const TODAY_FUSUI_PRESETS = [
   { code: '1029510171', name: '有機青じそ 10枚P 有機認証（広島県）出来商店', spec: '10枚P', irisu: '', qty: '100', price: '125', amount: '12,500' },
 ];
@@ -507,31 +472,6 @@ function _createTodayOrderInitialRows(fmt = _todayOrderCurrentFormat) {
     return rows;
   }
 
-  if (fmt === 'nanohana') {
-    const ncols = TODAY_ORDER_FORMATS.nanohana.cols;
-    const pad = (text) => [text, ...Array(ncols - 1).fill('')];
-    const rows = [
-      { type: 'title',  cells: pad('発注書　なのはな生活協同組合') },
-      { type: 'meta',   cells: pad('宛先：株式会社ベジコープ 御中　／　発注番号：0455971　／　担当：渡邊') },
-      { type: 'meta',   cells: pad('発注日：2026年11月1日（土）　／　11月1回　／　納品日：2026年11月4日（火）　／　納品場所：なのはな生活協同組合') },
-      { type: 'meta',   cells: pad('発注元：〒263-0001 千葉市稲毛区長沼原町678-2　TEL 043-216-7087　FAX 043-215-0510') },
-      { type: 'spacer', cells: Array(ncols).fill('') },
-      { type: 'header', cells: ['注文No.', '特価', '商品名', '納品日', '', '', '11/4(水)', '', '11/5(木)', '', '11/6(金)', '', '11/7(土)', '', '11/8(日)', ''] },
-      { type: 'header', cells: ['', '', '', '規格容量', '納入価格', '入数', 'C/P', '総数', 'C/P', '総数', 'C/P', '総数', 'C/P', '総数', 'C/P', '総数'] },
-      ...TODAY_NANOHANA_PRESETS.map(p => ({
-        type: 'item',
-        cells: [p.orderNo, p.toku, p.name, p.spec, p.price, p.irisu,
-                ...p.cp.flatMap((v, i) => [v, p.qty[i]])]
-      })),
-      { type: 'data',   cells: ['合計', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''] },
-      { type: 'spacer', cells: Array(ncols).fill('') },
-      { type: 'note',   cells: pad('※ 午前着指定で発送をお願いします。') },
-    ];
-    for (let i = 0; i < 4; i++) {
-      rows.push({ type: 'data', cells: Array(ncols).fill('') });
-    }
-    return rows;
-  }
 
   if (fmt === 'fusui') {
     const ncols = TODAY_ORDER_FORMATS.fusui.cols;
@@ -821,17 +761,6 @@ async function saveTodayOrderSheet(silent = false) {
   }
 }
 
-function _ensureNanohanaHeaders() {
-  const ncols = TODAY_ORDER_FORMATS.nanohana.cols;
-  const hasHeaders = _todayOrderRows.some(r => r.type === 'header');
-  if (hasHeaders) return;
-  // Find first item row to insert before it
-  const firstItemIdx = _todayOrderRows.findIndex(r => r.type === 'item' || r.type === 'data');
-  const insertAt = firstItemIdx >= 0 ? firstItemIdx : _todayOrderRows.length;
-  const hdr1 = { type: 'header', cells: ['注文No.', '特価', '商品名', '納品日', '', '', '11/4(水)', '', '11/5(木)', '', '11/6(金)', '', '11/7(土)', '', '11/8(日)', ''] };
-  const hdr2 = { type: 'header', cells: ['', '', '', '規格容量', '納入価格', '入数', 'C/P', '総数', 'C/P', '総数', 'C/P', '総数', 'C/P', '総数', 'C/P', '総数'] };
-  _todayOrderRows.splice(insertAt, 0, hdr1, hdr2);
-}
 
 async function loadTodayOrderSheet(fmt = _todayOrderCurrentFormat) {
   const cfg = _todayFmtCfg(fmt);
@@ -842,7 +771,6 @@ async function loadTodayOrderSheet(fmt = _todayOrderCurrentFormat) {
       if (data && !data.is_default && Array.isArray(data.rows) && data.rows.length) {
         if (_isValidFormatRows(data.rows, fmt)) {
           _todayOrderRows = _normalizeTodayOrderRowsClient(data.rows, fmt);
-          if (fmt === 'nanohana') _ensureNanohanaHeaders();
           _persistTodayOrderLocal(fmt);
           return;
         }
@@ -876,7 +804,6 @@ async function loadTodayOrderSheet(fmt = _todayOrderCurrentFormat) {
                 masterRows.push({ type: 'spacer', cells: Array(ncols).fill('') });
                 for (let i = 0; i < 4; i++) masterRows.push({ type: 'data', cells: Array(ncols).fill('') });
                 _todayOrderRows = [...baseRows.slice(0, lastHdrIdx + 1), ...masterRows];
-                if (fmt === 'nanohana') _ensureNanohanaHeaders();
                 _persistTodayOrderLocal(fmt);
                 return;
               }
@@ -892,7 +819,6 @@ async function loadTodayOrderSheet(fmt = _todayOrderCurrentFormat) {
       const parsed = JSON.parse(cached);
       if (Array.isArray(parsed) && parsed.length && _isValidFormatRows(parsed, fmt)) {
         _todayOrderRows = _normalizeTodayOrderRowsClient(parsed, fmt);
-        if (fmt === 'nanohana') _ensureNanohanaHeaders();
         return;
       }
     }
@@ -907,7 +833,6 @@ function _renderTodayPresetChips() {
   const isProps = _todayOrderCurrentFormat === 'props_japan';
   const isNationalAzabu = _todayOrderCurrentFormat === 'national_azabu';
   const isTsukiji = _todayOrderCurrentFormat === 'tsukiji';
-  const isNanohana = _todayOrderCurrentFormat === 'nanohana';
   const isFusui = _todayOrderCurrentFormat === 'fusui';
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
@@ -915,7 +840,7 @@ function _renderTodayPresetChips() {
   const isJosoSeikyo = _todayOrderCurrentFormat === 'josoSeikyo';
   const items = isHaibukiya
     ? TODAY_HAIBUKIYA_PRESETS.map(p => p.name)
-    : (isProps ? TODAY_PROPS_PRESETS.map(p => p.name) : (isNationalAzabu ? TODAY_NATIONAL_AZABU_PRESETS.map(p => p.name) : (isTsukiji ? TODAY_TSUKIJI_PRESETS.map(p => p.name) : (isNanohana ? TODAY_NANOHANA_PRESETS.map(p => p.name) : (isFusui ? TODAY_FUSUI_PRESETS.map(p => p.name) : (isGreenworld ? TODAY_GREENWORLD_PRESETS.map(p => p.name) : (isRosen ? TODAY_ROSEN_PRESETS.map(p => p.name) : (isWorldDelica ? TODAY_WORLDDELICA_PRESETS.map(p => p.name) : (isJosoSeikyo ? TODAY_JOSO_PRESETS.map(p => p.name) : TODAY_PRESET_ITEMS)))))))));
+    : (isProps ? TODAY_PROPS_PRESETS.map(p => p.name) : (isNationalAzabu ? TODAY_NATIONAL_AZABU_PRESETS.map(p => p.name) : (isTsukiji ? TODAY_TSUKIJI_PRESETS.map(p => p.name) : (isFusui ? TODAY_FUSUI_PRESETS.map(p => p.name) : (isGreenworld ? TODAY_GREENWORLD_PRESETS.map(p => p.name) : (isRosen ? TODAY_ROSEN_PRESETS.map(p => p.name) : (isWorldDelica ? TODAY_WORLDDELICA_PRESETS.map(p => p.name) : (isJosoSeikyo ? TODAY_JOSO_PRESETS.map(p => p.name) : TODAY_PRESET_ITEMS))))))));
 
   if (modalEl) {
     modalEl.innerHTML =
@@ -958,13 +883,6 @@ function _renderTodayPresetChips() {
         });
       } else if (_todayOrderCurrentFormat === 'tsukiji') {
         TODAY_TSUKIJI_PRESETS.forEach(p => {
-          if (!existing.has(p.name)) {
-            const tr = _appendTodayModalItemRow({ ...p });
-            if (!firstAdded) firstAdded = tr;
-          }
-        });
-      } else if (_todayOrderCurrentFormat === 'nanohana') {
-        TODAY_NANOHANA_PRESETS.forEach(p => {
           if (!existing.has(p.name)) {
             const tr = _appendTodayModalItemRow({ ...p });
             if (!firstAdded) firstAdded = tr;
@@ -1036,9 +954,7 @@ async function switchTodayOrderFormat(fmt) {
       ? '品目・産地・JAN・備考で検索…'
       : (nextFmt === 'tsukiji'
           ? '区分・産地・品目・備考で検索…'
-          : (nextFmt === 'nanohana'
-              ? '注文No.・商品名・規格容量で検索…'
-              : (nextFmt === 'fusui'
+          : (nextFmt === 'fusui'
                   ? '商品コード・商品名・規格で検索…'
                   : (nextFmt === 'greenworld'
                       ? 'No.・商品名・規格で検索…'
@@ -1046,7 +962,7 @@ async function switchTodayOrderFormat(fmt) {
                           ? '商品コード・商品名・備考で検索…'
                           : (nextFmt === 'worlddelica'
                               ? '納品日・商品名・備考で検索…'
-                              : (nextFmt === 'props_japan' ? '品番・品名・単位で検索…' : '品目・単位・備考で検索…')))))));
+                              : (nextFmt === 'props_japan' ? '品番・品名・単位で検索…' : '品目・単位・備考で検索…'))))));
   }
 
   _renderTodayPresetChips();
@@ -1063,9 +979,7 @@ async function switchTodayOrderFormat(fmt) {
             ? '発注書フォーマットを「ナショナル麻布株式会社 御中（14列）」に切り替えました'
             : (nextFmt === 'tsukiji'
                 ? '発注書フォーマットを「築地産直ファーム（11列）」に切り替えました'
-                : (nextFmt === 'nanohana'
-                    ? '発注書フォーマットを「なのはな生活協同組合（16列）」に切り替えました'
-                    : (nextFmt === 'fusui'
+                : (nextFmt === 'fusui'
                         ? '発注書フォーマットを「株式会社風水プロジェクト（7列）」に切り替えました'
                         : (nextFmt === 'greenworld'
                             ? '発注書フォーマットを「グリーンワールド株式会社（7列）」に切り替えました'
@@ -1073,7 +987,7 @@ async function switchTodayOrderFormat(fmt) {
                                  ? '発注書フォーマットを「株式会社相鉄ローゼン（13列・7日間）」に切り替えました'
                                  : (nextFmt === 'worlddelica'
                                      ? '発注書フォーマットを「株式会社ワールドデリカ（5列）」に切り替えました'
-                                     : '発注書フォーマットを「千葉自動発注書（8列）」に切り替えました'))))))));
+                                     : '発注書フォーマットを「千葉自動発注書（8列）」に切り替えました')))))));
   showToast(fmtToast);
 }
 
@@ -1097,7 +1011,6 @@ function _getTodayHeaderDateSpan() {
     if (_todayOrderCurrentFormat === 'haibukiya') return '10/19〜10/24';
     if (_todayOrderCurrentFormat === 'props_japan') return '9/21〜9/26';
     if (_todayOrderCurrentFormat === 'tsukiji') return '10/26〜10/31';
-    if (_todayOrderCurrentFormat === 'nanohana') return '11/4〜11/8';
     if (_todayOrderCurrentFormat === 'fusui') return '10/22〜10/25';
     if (_todayOrderCurrentFormat === 'greenworld') return '10/8〜10/11';
     if (_todayOrderCurrentFormat === 'rosen') return '10/24〜10/30';
@@ -1119,11 +1032,6 @@ function _getTodayHeaderDateSpan() {
   if (_todayOrderCurrentFormat === 'props_japan') {
     const startRaw = String(hdr.cells[4] || '').split('\n')[0].trim() || '9/21';
     const endRaw = String(hdr.cells[9] || '').split('\n')[0].trim() || '9/26';
-    return `${startRaw}〜${endRaw}`;
-  }
-  if (_todayOrderCurrentFormat === 'nanohana') {
-    const startRaw = String(hdr.cells[6] || '').split('\n')[0].trim() || '11/4';
-    const endRaw   = String(hdr.cells[14] || '').split('\n')[0].trim() || '11/8';
     return `${startRaw}〜${endRaw}`;
   }
   if (_todayOrderCurrentFormat === 'fusui') {
@@ -1150,7 +1058,7 @@ function _getTodayHeaderDateSpan() {
 }
 
 function _syncTodayOrderMergedNotice() {
-  if (_todayOrderCurrentFormat === 'haibukiya' || _todayOrderCurrentFormat === 'props_japan' || _todayOrderCurrentFormat === 'national_azabu' || _todayOrderCurrentFormat === 'tsukiji' || _todayOrderCurrentFormat === 'nanohana' || _todayOrderCurrentFormat === 'fusui' || _todayOrderCurrentFormat === 'greenworld' || _todayOrderCurrentFormat === 'rosen' || _todayOrderCurrentFormat === 'worlddelica' || _todayOrderCurrentFormat === 'josoSeikyo') return;
+  if (_todayOrderCurrentFormat === 'haibukiya' || _todayOrderCurrentFormat === 'props_japan' || _todayOrderCurrentFormat === 'national_azabu' || _todayOrderCurrentFormat === 'tsukiji' || _todayOrderCurrentFormat === 'fusui' || _todayOrderCurrentFormat === 'greenworld' || _todayOrderCurrentFormat === 'rosen' || _todayOrderCurrentFormat === 'worlddelica' || _todayOrderCurrentFormat === 'josoSeikyo') return;
   const hasItems = _todayOrderRows.some(r => r.type === 'item');
   if (hasItems) {
     _todayOrderRows = _todayOrderRows.filter(r => r.type !== 'merged');
@@ -1179,7 +1087,6 @@ function _getTodayRowCellClass(rowObj, ci, val) {
   const isProps = _todayOrderCurrentFormat === 'props_japan';
   const isNationalAzabu = _todayOrderCurrentFormat === 'national_azabu';
   const isTsukiji = _todayOrderCurrentFormat === 'tsukiji';
-  const isNanohana = _todayOrderCurrentFormat === 'nanohana';
   const isFusui = _todayOrderCurrentFormat === 'fusui';
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
@@ -1209,9 +1116,6 @@ function _getTodayRowCellClass(rowObj, ci, val) {
       if (ci === 1) cls += ' today-xls-header-left';
       else if (ci === 3) cls += ' today-xls-header-right';
       else cls += ' today-xls-header-center';
-    } else if (isNanohana) {
-      if (ci <= 2) cls += ' today-xls-header-left';
-      else cls += ' today-xls-header-right';
     } else if (isFusui) {
       if (ci <= 2) cls += ' today-xls-header-left';
       else cls += ' today-xls-header-right';
@@ -1268,13 +1172,6 @@ function _getTodayRowCellClass(rowObj, ci, val) {
       if (!_validateTodayUnit(val).valid) cls += ' today-cell-invalid';
     } else if (rowObj.type === 'item' && ci === 2) cls += ' today-xls-item-unit';
     else if (ci >= 3 || (val && /^[\d,，.\-￥¥\s]+$/.test(val) && /\d/.test(val))) cls += ' today-xls-num';
-  } else if (isNanohana) {
-    if (rowObj.type === 'header' || rowObj.type === 'header_top' || rowObj.type === 'header_sub') {
-      cls += ' today-xls-header-center';
-    } else if (ci === 0) cls += ' today-xls-item-code';
-    else if (rowObj.type === 'item' && ci === 2) cls += ' today-xls-item-name';
-    else if (ci === 1 || ci === 3) cls += ' today-xls-text';
-    else cls += ' today-xls-num';
   } else if (isFusui) {
     if (ci === 0) cls += ' today-xls-item-code';
     else if (rowObj.type === 'item' && ci === 1) cls += ' today-xls-item-name';
@@ -1602,7 +1499,6 @@ function _appendTodayModalItemRow(itemData = null) {
   const isProps = _todayOrderCurrentFormat === 'props_japan';
   const isNationalAzabu = _todayOrderCurrentFormat === 'national_azabu';
   const isTsukiji = _todayOrderCurrentFormat === 'tsukiji';
-  const isNanohana = _todayOrderCurrentFormat === 'nanohana';
   const isFusui = _todayOrderCurrentFormat === 'fusui';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
   const data = itemData || {
@@ -1706,25 +1602,6 @@ function _appendTodayModalItemRow(itemData = null) {
     }
     const { td: noteTd } = makeInput('today-m-note', '備考', data.note || '');
     tr.appendChild(noteTd);
-  } else if (isNanohana) {
-    const { td: orderNoTd } = makeInput('today-m-orderno', 'No.', data.orderNo || '');
-    const { td: tokuTd }    = makeInput('today-m-toku', '特価', data.toku || '');
-    const { td: nameTd }    = makeInput('today-m-name', '商品名', data.name || '');
-    const { td: specTd }    = makeInput('today-m-spec', '規格', data.spec || '');
-    const { td: priceTd }   = makeInput('today-m-price today-m-num', '価格', data.price || '');
-    const { td: irisuTd }   = makeInput('today-m-irisu today-m-num', '入数', data.irisu || '');
-    tr.appendChild(orderNoTd);
-    tr.appendChild(tokuTd);
-    tr.appendChild(nameTd);
-    tr.appendChild(specTd);
-    tr.appendChild(priceTd);
-    tr.appendChild(irisuTd);
-    for (let _di = 0; _di < 5; _di++) {
-      const { td: cpTd }  = makeInput('today-m-nana-cp', 'C/P', (data.cp || [])[_di] || '');
-      const { td: qtyTd } = makeInput('today-m-nana-qty today-m-num', '総数', (data.qty || [])[_di] || '');
-      tr.appendChild(cpTd);
-      tr.appendChild(qtyTd);
-    }
   } else if (isFusui) {
     const { td: codeTd }   = makeInput('today-m-code', '1029510171', data.code || '');
     const { td: nameTd }   = makeInput('today-m-name', '商品名', data.name || '');
@@ -1921,7 +1798,6 @@ function _fillTodayModalPreset(presetName) {
   const isProps = _todayOrderCurrentFormat === 'props_japan';
   const isNationalAzabu = _todayOrderCurrentFormat === 'national_azabu';
   const isTsukiji = _todayOrderCurrentFormat === 'tsukiji';
-  const isNanohana = _todayOrderCurrentFormat === 'nanohana';
   const isFusui = _todayOrderCurrentFormat === 'fusui';
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const presetObj = isHaibukiya
@@ -1932,9 +1808,7 @@ function _fillTodayModalPreset(presetName) {
             ? (TODAY_TSUKIJI_PRESETS.find(p => p.name === presetName) || { division: '', origin: '千葉', name: presetName, unit: 'pc', days: Array(6).fill(''), note: '' })
             : (isProps
                 ? (TODAY_PROPS_PRESETS.find(p => p.name === presetName) || { code: '', name: presetName, unit: 'パック', lot: '10', days: Array(6).fill('') })
-                : (isNanohana
-                    ? (TODAY_NANOHANA_PRESETS.find(p => p.name === presetName) || { orderNo: '', toku: '', name: presetName, spec: '', price: '', irisu: '', cp: ['','','','',''], qty: ['','','','',''] })
-                    : (isFusui
+                : (isFusui
                         ? (TODAY_FUSUI_PRESETS.find(p => p.name === presetName) || { code: '', name: presetName, spec: '', qty: '', price: '', amount: '' })
                         : (isGreenworld
                             ? (TODAY_GREENWORLD_PRESETS.find(p => p.name === presetName) || { no: '', name: presetName, spec: '', irisu: '', cases: '', price: '', total: '' })
@@ -1944,7 +1818,8 @@ function _fillTodayModalPreset(presetName) {
                                      ? (TODAY_WORLDDELICA_PRESETS.find(p => p.name === presetName) || { date: '', name: presetName, qty: '', unit: '', note: '' })
                                      : (_todayOrderCurrentFormat === 'josoSeikyo'
                                          ? (TODAY_JOSO_PRESETS.find(p => p.name === presetName) || { ocr: '', name: presetName, spec: '', tanka: '', irisu: '1' })
-                                         : { name: presetName, unit: '', days: Array(6).fill('') })))))))));  const emptyRow = Array.from(tbody.children).find(tr => {
+                                         : { name: presetName, unit: '', days: Array(6).fill('') }))))))));
+  const emptyRow = Array.from(tbody.children).find(tr => {
     const inp = tr.querySelector('.today-m-name');
     return inp && !inp.value.trim();
   });
@@ -1991,18 +1866,6 @@ function _fillTodayModalPreset(presetName) {
       const dayInps = Array.from(emptyRow.querySelectorAll('.today-m-day'));
       dayInps.forEach((inp, idx) => { inp.value = (presetObj.days && presetObj.days[idx]) || ''; });
       (dayInps[0] || emptyRow.querySelector('.today-m-name'))?.focus();
-    } else if (isNanohana) {
-      if (emptyRow.querySelector('.today-m-orderno')) emptyRow.querySelector('.today-m-orderno').value = presetObj.orderNo || '';
-      if (emptyRow.querySelector('.today-m-toku')) emptyRow.querySelector('.today-m-toku').value = presetObj.toku || '';
-      emptyRow.querySelector('.today-m-name').value = presetObj.name || '';
-      if (emptyRow.querySelector('.today-m-spec')) emptyRow.querySelector('.today-m-spec').value = presetObj.spec || '';
-      if (emptyRow.querySelector('.today-m-price')) emptyRow.querySelector('.today-m-price').value = presetObj.price || '';
-      if (emptyRow.querySelector('.today-m-irisu')) emptyRow.querySelector('.today-m-irisu').value = presetObj.irisu || '';
-      const _cpInps = emptyRow.querySelectorAll('.today-m-nana-cp');
-      const _qtyInps = emptyRow.querySelectorAll('.today-m-nana-qty');
-      (presetObj.cp || []).forEach((v, i) => { if (_cpInps[i]) _cpInps[i].value = v; });
-      (presetObj.qty || []).forEach((v, i) => { if (_qtyInps[i]) _qtyInps[i].value = v; });
-      emptyRow.querySelector('.today-m-name')?.focus();
     } else if (isFusui) {
       if (emptyRow.querySelector('.today-m-code')) emptyRow.querySelector('.today-m-code').value = presetObj.code || '';
       emptyRow.querySelector('.today-m-name').value = presetObj.name || '';
@@ -2062,7 +1925,6 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
   const isProps = _todayOrderCurrentFormat === 'props_japan';
   const isNationalAzabu = _todayOrderCurrentFormat === 'national_azabu';
   const isTsukiji = _todayOrderCurrentFormat === 'tsukiji';
-  const isNanohana = _todayOrderCurrentFormat === 'nanohana';
   const isFusui = _todayOrderCurrentFormat === 'fusui';
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
@@ -2085,9 +1947,7 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
               ? '※ 区分（レア / 風か様 等）・産地・品目名・単位・日別数量（または休止）・備考を入力してください。'
               : (isProps
                   ? '※ 品番・品名・単位（パック 等）・ロット・発注数を入力してください。'
-                  : (isNanohana
-                      ? '※ 注文No.・商品名・規格容量・納入価格・総数（P）・金額を入力してください。'
-                      : (isFusui
+                  : (isFusui
                           ? '※ 商品コード・商品名・規格・数量・単価・金額を入力してください。'
                           : (isGreenworld
                               ? '※ No.・商品名・規格・入数・ケース数・価格・合計を入力してください。'
@@ -2097,7 +1957,7 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                                       ? '※ 納品日・商品名・数量・単位・備考を入力してください。'
                                       : (isJosoSeikyo
                                           ? '※ OCR No.・商品名・規格・単価・入数・発注数を入力してください。納品数・金額は自動計算されます。'
-                                          : '※ 品目名と単位（cs, p, kg, 束, 袋, 箱, 本, 個 など）は必須です。')))))))));
+                                          : '※ 品目名と単位（cs, p, kg, 束, 袋, 箱, 本, 個 など）は必須です。'))))))));
   }
 
   const baseIso = _extractTodayBaseIsoDate();
@@ -2159,18 +2019,7 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                       lot: row.cells[3] || '',
                       days: row.cells.slice(4, 10),
                     })
-                  : (isNanohana
-                      ? _appendTodayModalItemRow({
-                          orderNo: row.cells[0] || '',
-                          toku:    row.cells[1] || '',
-                          name:    row.cells[2] || '',
-                          spec:    row.cells[3] || '',
-                          price:   row.cells[4] || '',
-                          irisu:   row.cells[5] || '',
-                          cp:  [0,1,2,3,4].map(i => row.cells[6 + i*2] || ''),
-                          qty: [0,1,2,3,4].map(i => row.cells[7 + i*2] || ''),
-                        })
-                      : (isFusui
+                  : (isFusui
                           ? _appendTodayModalItemRow({
                               code: row.cells[0] || '',
                               name: row.cells[1] || '',
@@ -2221,7 +2070,7 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                                                   name: row.cells[0] || '',
                                                   unit: row.cells[1] || '',
                                                   days: row.cells.slice(2, 8),
-                                                }))))))))));
+                                                })))))))));
     if (delBtn) delBtn.classList.remove('hidden');
     focusEl = tr?.querySelector('.today-m-name');
   } else if (options.fillAllPresets) {
@@ -2315,12 +2164,11 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
     } else {
       const naBlank = { category: defCat, name: '', spec: '', priceP: '', priceCs: '', jan: '', days: Array(6).fill(''), note: '' };
       const tsukijiBlank = { division: '', origin: '千葉', name: '', unit: '', days: Array(6).fill(''), note: '' };
-      const nanohanaBlank = { orderNo: '', toku: '', name: '', spec: '', price: '', irisu: '', cp: ['','','','',''], qty: ['','','','',''] };
       const fusuiBlank = { code: '', name: '', spec: '', qty: '', price: '', amount: '' };
       const worlddelicaBlank = { date: '', name: '', qty: '', unit: '', note: '' };
       const rosenBlank = { code: '', name: '', irisu: '', cost: '', total: '', days: Array(7).fill(''), note: '' };
       const josoBlank = { ocr: '', name: '', spec: '', tanka: '', irisu: '1', qty: '' };
-      const blankObj = isNationalAzabu ? naBlank : (isTsukiji ? tsukijiBlank : (isNanohana ? nanohanaBlank : (isFusui ? fusuiBlank : (isWorldDelica ? worlddelicaBlank : (isRosen ? rosenBlank : (isJosoSeikyo ? josoBlank : { category: defCat, name: '', cultivation: '特別栽培', unit: isProps ? 'パック' : '', lot: isProps ? '10' : '', days: Array(isHaibukiya ? 12 : 6).fill('') }))))));
+      const blankObj = isNationalAzabu ? naBlank : (isTsukiji ? tsukijiBlank : (isFusui ? fusuiBlank : (isWorldDelica ? worlddelicaBlank : (isRosen ? rosenBlank : (isJosoSeikyo ? josoBlank : { category: defCat, name: '', cultivation: '特別栽培', unit: isProps ? 'パック' : '', lot: isProps ? '10' : '', days: Array(isHaibukiya ? 12 : 6).fill('') })))));
       const tr1 = _appendTodayModalItemRow(blankObj);
       _appendTodayModalItemRow({ ...blankObj });
       _appendTodayModalItemRow({ ...blankObj });
@@ -2407,7 +2255,6 @@ function _renderTodayOrderGrid() {
   const isProps = _todayOrderCurrentFormat === 'props_japan';
   const isNationalAzabu = _todayOrderCurrentFormat === 'national_azabu';
   const isTsukiji = _todayOrderCurrentFormat === 'tsukiji';
-  const isNanohana = _todayOrderCurrentFormat === 'nanohana';
   const isFusui = _todayOrderCurrentFormat === 'fusui';
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
@@ -2429,7 +2276,7 @@ function _renderTodayOrderGrid() {
   let selectedRowIdx = -1;
 
   const table = document.createElement('table');
-  table.className = 'xls-table today-xls-table' + (isHaibukiya ? ' format-haibukiya' : (isNationalAzabu ? ' format-national-azabu' : (isTsukiji ? ' format-tsukiji' : (isProps ? ' format-props-japan' : (isNanohana ? ' format-nanohana' : (isFusui ? ' format-fusui' : (isGreenworld ? ' format-greenworld' : (isRosen ? ' format-rosen' : (isWorldDelica ? ' format-worlddelica' : (isJoso ? ' format-joso' : ''))))))))));
+  table.className = 'xls-table today-xls-table' + (isHaibukiya ? ' format-haibukiya' : (isNationalAzabu ? ' format-national-azabu' : (isTsukiji ? ' format-tsukiji' : (isProps ? ' format-props-japan' : (isFusui ? ' format-fusui' : (isGreenworld ? ' format-greenworld' : (isRosen ? ' format-rosen' : (isWorldDelica ? ' format-worlddelica' : (isJoso ? ' format-joso' : '')))))))));
 
   const colgroup = document.createElement('colgroup');
   const rnCol = document.createElement('col');
@@ -2451,8 +2298,6 @@ function _renderTodayOrderGrid() {
       else colEl.className = `today-col-t-${ci}`;
     } else if (isProps) {
       colEl.className = ci >= 4 ? 'today-col-p-day' : `today-col-p-${ci}`;
-    } else if (isNanohana) {
-      colEl.className = `today-col-nanohana-${ci}`;
     } else if (isFusui) {
       colEl.className = `today-col-fusui-${ci}`;
     } else if (isGreenworld) {
@@ -2492,8 +2337,6 @@ function _renderTodayOrderGrid() {
       th.className = 'xls-th-col ' + (ci >= 4 && ci <= 9 ? 'today-th-tsukiji-day' : `today-th-t-${ci}`);
     } else if (isProps) {
       th.className = 'xls-th-col ' + (ci >= 4 ? 'today-th-p-day' : `today-th-p-${ci}`);
-    } else if (isNanohana) {
-      th.className = `xls-th-col today-th-nanohana-${ci}`;
     } else if (isFusui) {
       th.className = `xls-th-col today-th-fusui-${ci}`;
     } else if (isGreenworld) {
@@ -2589,9 +2432,7 @@ function _renderTodayOrderGrid() {
                 ? (ci >= 4 && ci <= 9 ? ' today-td-tsukiji-day' : ` today-td-t-${ci}`)
                 : (isProps
                     ? (ci >= 4 ? ' today-td-p-day' : ` today-td-p-${ci}`)
-                    : (isNanohana
-                        ? ` today-td-nanohana-${ci}`
-                        : (isFusui
+                    : (isFusui
                             ? ` today-td-fusui-${ci}`
                             : (isGreenworld
                                 ? ` today-td-gw-${ci}`
@@ -2601,7 +2442,7 @@ function _renderTodayOrderGrid() {
                                         ? ` today-td-wd-${ci}`
                                         : (isJoso
                                             ? ` today-td-joso-${ci}`
-                                            : (ci === 0 ? ' today-td-col-a' : (ci === 1 ? ' today-td-col-1' : ` today-td-col-${ci}`)))))))))))
+                                            : (ci === 0 ? ' today-td-col-a' : (ci === 1 ? ' today-td-col-1' : ` today-td-col-${ci}`))))))))))
       td.className = _getTodayRowCellClass(rowObj, ci, finalVal) + colClass + (selectedRowIdx === ri && selectedColIdx === ci ? ' xls-sel' : '');
       td.textContent = finalVal;
       td.title = finalVal;
@@ -2630,7 +2471,7 @@ function _renderTodayOrderGrid() {
         if (t7) { t7.textContent = totRow.cells[7]; t7.title = totRow.cells[7]; }
       }
     }
-    if (!isHaibukiya && !isNationalAzabu && !isTsukiji && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && ci === nameColIdx) {
+    if (!isHaibukiya && !isNationalAzabu && !isTsukiji && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && ci === nameColIdx) {
       const unitTd = cellMatrix[ri]?.[unitColIdx];
       if (unitTd) {
         const unitVal = rowObj.cells[unitColIdx] != null ? String(rowObj.cells[unitColIdx]) : '';
@@ -2650,7 +2491,7 @@ function _renderTodayOrderGrid() {
 
   function startInlineEdit(ri, ci, initialChar = null) {
     if (_isTodayRowSpanned(rows[ri])) ci = 0;
-    const isUnitCol = !isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && ci === 1 && rows[ri]?.type !== 'header';
+    const isUnitCol = !isHaibukiya && !isNationalAzabu && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && ci === 1 && rows[ri]?.type !== 'header';
     if (isUnitCol && initialChar !== null && /^[0-9０-９]$/.test(initialChar)) {
       showToast('単位列には数値を入力できません', true);
       return;
@@ -2730,7 +2571,7 @@ function _renderTodayOrderGrid() {
   const dayStartCol = _todayDayStartCol();
 
   function _refreshEmptyDayCol(changedCi) {
-    if (_todayOrderCurrentFormat === 'fusui' || _todayOrderCurrentFormat === 'nanohana' || _todayOrderCurrentFormat === 'greenworld') return;
+    if (_todayOrderCurrentFormat === 'fusui' || _todayOrderCurrentFormat === 'greenworld') return;
     const cfg = _todayFmtCfg();
     const dStart = cfg.dayStartCol;
     const dStep  = cfg.dayStep || 1;
@@ -2752,7 +2593,6 @@ function _renderTodayOrderGrid() {
     }
   }
 
-  let _nanohanaHdr1Done = false;
   rows.forEach((rowObj, ri) => {
     const tr = document.createElement('tr');
     trList[ri] = tr;
@@ -2767,7 +2607,7 @@ function _renderTodayOrderGrid() {
       if (itemVal.includes('箱数')) tr.classList.add('today-row-summary');
       else if (itemVal === '物流') tr.classList.add('today-row-logistics');
     }
-    if (isNanohana || isFusui) {
+    if (isFusui) {
       const firstCell = String(rowObj.cells?.[0] || '').trim();
       if (firstCell === '合計') tr.classList.add('today-row-summary');
     }
@@ -2776,95 +2616,6 @@ function _renderTodayOrderGrid() {
     }
     if (searchQ && rowObj.type === 'item' && !matchesSearch) {
       tr.classList.add('hidden');
-    }
-
-    // なのはな: 2-row merged header
-    // rn1 + cols 0-2 use rowspan=2; act1 has NO rowspan; tr2 fills only cols 3-15 + act2
-    if (isNanohana && rowObj.type === 'header') {
-      if (!_nanohanaHdr1Done) {
-        _nanohanaHdr1Done = true;
-        // ── Row 1 ──
-        tr.classList.add('today-xls-row', 'today-xls-row-header');
-        const rn1 = document.createElement('td');
-        rn1.className = 'xls-td-row';
-        rn1.rowSpan = 2;
-        rn1.textContent = ri + 1;
-        rn1.addEventListener('click', e => { e.stopPropagation(); selectCell(ri, 0, true); });
-        tr.appendChild(rn1);
-        rowNumCells[ri] = rn1;
-        cellMatrix[ri] = [];
-        // cols 0-2: 注文No. / 特価 / 商品名 — rowspan=2 (true merged cells)
-        for (let ci = 0; ci < 3; ci++) {
-          const td = document.createElement('td');
-          td.rowSpan = 2;
-          const v = String(rowObj.cells[ci] || '');
-          td.className = `${_getTodayRowCellClass(rowObj, ci, v)} today-td-nanohana-${ci}`;
-          td.textContent = v;
-          td.style.verticalAlign = 'middle';
-          td.addEventListener('click', () => selectCell(ri, ci, true));
-          td.addEventListener('dblclick', e2 => { e2.stopPropagation(); startInlineEdit(ri, ci); });
-          tr.appendChild(td);
-          cellMatrix[ri][ci] = td;
-        }
-        // 納品日: colspan=3
-        const nohiTd = document.createElement('td');
-        nohiTd.colSpan = 3;
-        nohiTd.className = 'today-xls-header today-xls-header-center today-td-nanohana-3';
-        nohiTd.textContent = '納品日';
-        nohiTd.addEventListener('click', () => selectCell(ri, 3, true));
-        tr.appendChild(nohiTd);
-        cellMatrix[ri][3] = nohiTd; cellMatrix[ri][4] = nohiTd; cellMatrix[ri][5] = nohiTd;
-        // 5 date cols: colspan=2 each
-        for (let d = 0; d < 5; d++) {
-          const ci = 6 + d * 2;
-          const v = String(rowObj.cells[ci] || '');
-          const td = document.createElement('td');
-          td.colSpan = 2;
-          td.className = `${_getTodayRowCellClass(rowObj, ci, v)} today-td-nanohana-${ci}`;
-          td.textContent = v;
-          td.style.textAlign = 'center';
-          td.addEventListener('click', () => selectCell(ri, ci, true));
-          td.addEventListener('dblclick', e2 => { e2.stopPropagation(); openTodayOrderMetaModal('date'); });
-          tr.appendChild(td);
-          cellMatrix[ri][ci] = td; cellMatrix[ri][ci + 1] = td;
-        }
-        // act1: NO rowspan — row 2 gets its own act2
-        const act1 = document.createElement('td');
-        act1.className = 'today-xls-actions today-xls-actions-hdr';
-        act1.textContent = '操作';
-        tr.appendChild(act1);
-        tbody.appendChild(tr);
-        // ── Row 2: cols 0-3 covered by rowspan → only cols 3-15 + act2 ──
-        const subRow = rows[ri + 1];
-        if (subRow && subRow.type === 'header') {
-          const tr2 = document.createElement('tr');
-          tr2.classList.add('today-xls-row', 'today-xls-row-header');
-          cellMatrix[ri + 1] = [];
-          // point covered cols at the rowspanned cells
-          rowNumCells[ri + 1] = rn1;
-          for (let ci = 0; ci < 3; ci++) cellMatrix[ri + 1][ci] = cellMatrix[ri][ci];
-          // cols 3-15: 規格容量/納入価格/入数 + C/P・総数 × 5
-          for (let ci = 3; ci < ncols; ci++) {
-            const v = String(subRow.cells[ci] || '');
-            const td = document.createElement('td');
-            td.className = `${_getTodayRowCellClass(subRow, ci, v)} today-td-nanohana-${ci}`;
-            td.textContent = v;
-            td.addEventListener('click', () => selectCell(ri + 1, ci, true));
-            tr2.appendChild(td);
-            cellMatrix[ri + 1][ci] = td;
-          }
-          // act2
-          const act2 = document.createElement('td');
-          act2.className = 'today-xls-actions today-xls-actions-hdr';
-          tr2.appendChild(act2);
-          trList[ri + 1] = tr2;
-          tbody.appendChild(tr2);
-        }
-        return;
-      } else {
-        cellMatrix[ri] = cellMatrix[ri] || [];
-        return;
-      }
     }
 
     const rowNum = document.createElement('td');
