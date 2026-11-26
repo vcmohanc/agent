@@ -248,7 +248,7 @@ const TODAY_ORDER_FORMATS = {
     titleMatch: 'なのはな',
   },
   fusui: {
-    cols: 6,
+    cols: 7,
     dayStartCol: null,
     dayStep: 1,
     storageKey: 'ocr_today_order_sheet_v1_fusui',
@@ -333,7 +333,7 @@ const TODAY_NANOHANA_PRESETS = [
   { orderNo: '199401', toku: '', name: '長ねぎ（カット）',    spec: '300g',   price: '280.0', irisu: '', ..._nanaBlankDays() },
 ];
 const TODAY_FUSUI_PRESETS = [
-  { code: '1029510171', name: '有機青じそ 10枚P 有機認証（広島県）出来商店', spec: '10枚P', qty: '100', price: '125', amount: '12,500' },
+  { code: '1029510171', name: '有機青じそ 10枚P 有機認証（広島県）出来商店', spec: '10枚P', irisu: '', qty: '100', price: '125', amount: '12,500' },
 ];
 const TODAY_GREENWORLD_PRESETS = [
   { no: '1', name: '有機カリーノケール（長野県産）', spec: '1ケース', irisu: '', cases: '2', price: '', total: '' },
@@ -542,10 +542,10 @@ function _createTodayOrderInitialRows(fmt = _todayOrderCurrentFormat) {
       { type: 'meta',   cells: pad('ゆうき市場事業本部 ㈱風水プロジェクト 〒155-0032 東京都世田谷区代沢　TEL 050-5527-2131　FAX 03-5433-4185') },
       { type: 'meta',   cells: pad('発注日：2026年10月22日　／　納品指定日：2026年10月25日（日）　／　納品場所：引取にて') },
       { type: 'spacer', cells: Array(ncols).fill('') },
-      { type: 'header', cells: ['商品コード', '商品名', '規格', '数量', '単価（円）', '金額（円）'] },
+      { type: 'header', cells: ['商品コード', '商品名', '規格数量', 'C/S入数', '数量', '単価（円）', '金額（円）'] },
       ...TODAY_FUSUI_PRESETS.map(p => ({
         type: 'item',
-        cells: [p.code, p.name, p.spec, p.qty, p.price, p.amount]
+        cells: [p.code, p.name, p.spec, p.irisu || '', p.qty, p.price, p.amount]
       })),
       { type: 'spacer', cells: Array(ncols).fill('') },
       { type: 'note',   cells: pad('※ 上記住所は納品場所ではありません。受注の返信FAXは上記の番号へお願いします。') },
@@ -1066,7 +1066,7 @@ async function switchTodayOrderFormat(fmt) {
                 : (nextFmt === 'nanohana'
                     ? '発注書フォーマットを「なのはな生活協同組合（6列）」に切り替えました'
                     : (nextFmt === 'fusui'
-                        ? '発注書フォーマットを「株式会社風水プロジェクト（6列）」に切り替えました'
+                        ? '発注書フォーマットを「株式会社風水プロジェクト（7列）」に切り替えました'
                         : (nextFmt === 'greenworld'
                             ? '発注書フォーマットを「グリーンワールド株式会社（7列）」に切り替えました'
                              : (nextFmt === 'rosen'
@@ -1729,12 +1729,14 @@ function _appendTodayModalItemRow(itemData = null) {
     const { td: codeTd }   = makeInput('today-m-code', '1029510171', data.code || '');
     const { td: nameTd }   = makeInput('today-m-name', '商品名', data.name || '');
     const { td: specTd }   = makeInput('today-m-spec', '10枚P', data.spec || '');
+    const { td: irisuTd }  = makeInput('today-m-irisu today-m-num', '', data.irisu || '');
     const { td: qtyTd }    = makeInput('today-m-qty today-m-num', '100', data.qty || '');
     const { td: priceTd }  = makeInput('today-m-price today-m-num', '125', data.price || '');
     const { td: amountTd } = makeInput('today-m-amount today-m-num', '12,500', data.amount || '');
     tr.appendChild(codeTd);
     tr.appendChild(nameTd);
     tr.appendChild(specTd);
+    tr.appendChild(irisuTd);
     tr.appendChild(qtyTd);
     tr.appendChild(priceTd);
     tr.appendChild(amountTd);
@@ -2005,6 +2007,7 @@ function _fillTodayModalPreset(presetName) {
       if (emptyRow.querySelector('.today-m-code')) emptyRow.querySelector('.today-m-code').value = presetObj.code || '';
       emptyRow.querySelector('.today-m-name').value = presetObj.name || '';
       if (emptyRow.querySelector('.today-m-spec')) emptyRow.querySelector('.today-m-spec').value = presetObj.spec || '';
+      if (emptyRow.querySelector('.today-m-irisu')) emptyRow.querySelector('.today-m-irisu').value = presetObj.irisu || '';
       if (emptyRow.querySelector('.today-m-qty')) emptyRow.querySelector('.today-m-qty').value = presetObj.qty || '';
       if (emptyRow.querySelector('.today-m-price')) emptyRow.querySelector('.today-m-price').value = presetObj.price || '';
       if (emptyRow.querySelector('.today-m-amount')) emptyRow.querySelector('.today-m-amount').value = presetObj.amount || '';
@@ -2172,9 +2175,10 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                               code: row.cells[0] || '',
                               name: row.cells[1] || '',
                               spec: row.cells[2] || '',
-                              qty: row.cells[3] || '',
-                              price: row.cells[4] || '',
-                              amount: row.cells[5] || '',
+                              irisu: row.cells[3] || '',
+                              qty: row.cells[4] || '',
+                              price: row.cells[5] || '',
+                              amount: row.cells[6] || '',
                             })
                           : (isGreenworld
                               ? _appendTodayModalItemRow({
@@ -3590,6 +3594,7 @@ async function initTodayOrderView() {
           } else if (isFusui) {
             const code = (tr.querySelector('.today-m-code')?.value || '').trim();
             const spec = (tr.querySelector('.today-m-spec')?.value || '').trim();
+            const irisu = (tr.querySelector('.today-m-irisu')?.value || '').trim();
             const qty = (tr.querySelector('.today-m-qty')?.value || '').trim();
             const price = (tr.querySelector('.today-m-price')?.value || '').trim();
             const amount = (tr.querySelector('.today-m-amount')?.value || '').trim();
@@ -3603,7 +3608,7 @@ async function initTodayOrderView() {
               break;
             }
 
-            collected.push({ category: '', cells: [code, name, spec, qty, price, amount] });
+            collected.push({ category: '', cells: [code, name, spec, irisu, qty, price, amount] });
           } else if (isGreenworld) {
             const no = (tr.querySelector('.today-m-no')?.value || '').trim();
             const spec = (tr.querySelector('.today-m-spec')?.value || '').trim();

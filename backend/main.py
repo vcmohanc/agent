@@ -740,7 +740,7 @@ _TODAY_HAIBUKIYA_COLS = 20
 _TODAY_PROPS_COLS = 10
 _TODAY_TSUKIJI_COLS = 11
 _TODAY_NATIONAL_AZABU_COLS = 20  # 品目…備考 + Mon/変更…Sat/変更 (12 date cols)
-_TODAY_FUSUI_COLS = 6
+_TODAY_FUSUI_COLS = 7
 _TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
 _TODAY_ROSEN_COLS = 13
@@ -915,8 +915,8 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
             {"type": "meta",   "cells": ["ゆうき市場事業本部 ㈱風水プロジェクト 〒155-0032 東京都世田谷区代沢　TEL 050-5527-2131　FAX 03-5433-4185"] + [""] * (_TODAY_FUSUI_COLS - 1)},
             {"type": "meta",   "cells": ["発注日：2026年10月22日　／　納品指定日：2026年10月25日（日）　／　納品場所：引取にて"] + [""] * (_TODAY_FUSUI_COLS - 1)},
             {"type": "spacer", "cells": [""] * _TODAY_FUSUI_COLS},
-            {"type": "header", "cells": ["商品コード", "商品名", "規格", "数量", "単価（円）", "金額（円）"]},
-            {"type": "item",   "cells": ["1029510171", "有機青じそ 10枚P 有機認証（広島県）出来商店", "10枚P", "100", "125", "12,500"]},
+            {"type": "header", "cells": ["商品コード", "商品名", "規格数量", "C/S入数", "数量", "単価（円）", "金額（円）"]},
+            {"type": "item",   "cells": ["1029510171", "有機青じそ 10枚P 有機認証（広島県）出来商店", "10枚P", "", "100", "125", "12,500"]},
             {"type": "spacer", "cells": [""] * _TODAY_FUSUI_COLS},
             {"type": "note",   "cells": ["※ 上記住所は納品場所ではありません。受注の返信FAXは上記の番号へお願いします。"] + [""] * (_TODAY_FUSUI_COLS - 1)},
             {"type": "note",   "cells": ["※ 内容確認後、返信をお願いします。変更がある場合はお電話ください。"] + [""] * (_TODAY_FUSUI_COLS - 1)},
@@ -1130,7 +1130,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "fusui":
-        col_widths = {"A": 14.0, "B": 42.0, "C": 10.0, "D": 9.0, "E": 11.0, "F": 11.0}
+        col_widths = {"A": 14.0, "B": 42.0, "C": 10.0, "D": 8.0, "E": 9.0, "F": 11.0, "G": 11.0}
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "nanohana":
@@ -1202,7 +1202,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
             elif fmt == "tsukiji":
                 is_num_col = (5 <= c_idx <= 10)
             elif fmt == "fusui":
-                is_num_col = (c_idx >= 4)
+                is_num_col = (c_idx >= 3)
             elif fmt == "nanohana":
                 is_num_col = (c_idx >= 4)
             elif fmt == "greenworld":
@@ -1235,7 +1235,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                 elif fmt == "tsukiji":
                     horiz = "center" if (1 <= c_idx <= 2 or c_idx == 4 or 5 <= c_idx <= 10) else ("left" if c_idx == 3 or c_idx == 11 else "center")
                 elif fmt == "fusui":
-                    horiz = "left" if c_idx == 2 else ("right" if c_idx >= 4 else "center")
+                    horiz = "left" if c_idx == 2 else ("right" if c_idx >= 3 else "center")
                 elif fmt == "nanohana":
                     horiz = "left" if c_idx == 2 else ("right" if c_idx >= 4 else "center")
                 elif fmt == "greenworld":
@@ -1304,12 +1304,12 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                     else:
                         cell.alignment = Alignment(horizontal="left", vertical="center")
                 elif fmt == "fusui":
-                    if c_idx in (1, 3):
-                        cell.alignment = Alignment(horizontal="center", vertical="center")
-                    elif c_idx >= 4:
+                    if c_idx == 2:
+                        cell.alignment = Alignment(horizontal="left", vertical="center")
+                    elif c_idx >= 3:
                         cell.alignment = Alignment(horizontal="right", vertical="center")
                     else:
-                        cell.alignment = Alignment(horizontal="left", vertical="center")
+                        cell.alignment = Alignment(horizontal="center", vertical="center")
                 elif fmt == "nanohana":
                     first_cell = str(cells[0] if len(cells) > 0 else "").strip()
                     if first_cell == "合計":
@@ -1404,7 +1404,7 @@ _PRODUCT_BASE_COLS: dict = {
     "props_japan": 4,
     "tsukiji": 4,
     "national_azabu": 8,  # 品目…JAN + 備考 (dates start after)
-    "fusui": 6,
+    "fusui": 7,
     "nanohana": 6,
     "greenworld": 7,
     "rosen": 5,
