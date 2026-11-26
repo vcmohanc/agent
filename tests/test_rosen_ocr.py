@@ -63,9 +63,7 @@ def _sample_lines() -> list:
 def test_rosen_profile_is_isolated():
     assert client_ocr.profile_for_code("rosen") == "rosen"
     assert client_ocr.profile_for_code("greenwald") == "generic"
-    assert client_ocr.profile_for_code("santoku") == "santoku"
     assert eng._is_rosen_client({"code": "rosen"})
-    assert not eng._is_rosen_client({"code": "santoku"})
     assert not eng._is_rosen_client({"code": "haibukiya"})
     print("test_rosen_profile_is_isolated: PASSED")
 
@@ -105,8 +103,6 @@ def test_rosen_not_applied_to_other_clients():
         "paddle": {"full_text": "", "lines": _sample_lines()},
         "custom_sheets": [],
     }
-    eng._attach_rosen_sheet(output, {"code": "santoku", "name_ja": "三徳"})
-    assert "rosen_extracted_rows" not in output
     eng._attach_rosen_sheet(output, {"code": "greenwald", "name_ja": "グリーンワルド"})
     assert "rosen_extracted_rows" not in output
     eng._attach_rosen_sheet(output, {"code": "rosen", "name_ja": "ローゼン"})
@@ -122,13 +118,12 @@ def test_rosen_not_applied_to_other_clients():
 
 def test_router_rosen_does_not_trigger_others():
     out = {
-        "fused_text": "ローゼン 灰吹屋 三徳 ワルドデリカ",
+        "fused_text": "ローゼン 灰吹屋 ワルドデリカ",
         "paddle": {"full_text": "", "lines": []},
         "custom_sheets": [],
     }
     eng._attach_client_specific_sheets(out, {"code": "rosen", "name_ja": "ローゼン"})
     assert "haibukiya_extracted_rows" not in out
-    assert "santoku_extracted_rows" not in out
     assert "wald_extracted_rows" not in out
     print("test_router_rosen_does_not_trigger_others: PASSED")
 

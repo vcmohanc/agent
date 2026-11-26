@@ -831,6 +831,17 @@ def _excel_process(file_path: str, client_data: Optional[dict] = None) -> dict:
 _JOSO_COL_KEYWORDS = ["ocr", "商品名", "規格", "納品数", "単価", "入数", "発注数"]
 _JOSO_TARGET_HEADERS = ["OCR No.", "商品名", "規格", "納品数", "単価", "入数", "発注数"]
 
+# (keyword, semantic column index) — used to identify which header cell is which column
+_JOSO_KW_COL = [
+    ("ocr",   0),
+    ("商品名",  1),
+    ("規格",   2),
+    ("納品数",  3),
+    ("単価",   4),
+    ("入数",   5),
+    ("発注数",  6),
+]
+
 
 def _client_code(client_data: Optional[dict]) -> str:
     from backend.client_ocr import normalize_client_code
@@ -869,9 +880,6 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     if profile == "wald":
         _attach_wald_delica_sheet(output, client_data)
         return
-    if profile == "santoku":
-        _attach_santoku_sheet(output, client_data)
-        return
     if profile == "rosen":
         _attach_rosen_sheet(output, client_data)
         return
@@ -890,9 +898,6 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
             return
     if _should_extract_wald(None, text):
         _attach_wald_delica_sheet(output, None)
-        return
-    if _should_extract_santoku(None, text):
-        _attach_santoku_sheet(output, None)
         return
     if _should_extract_rosen(None, text):
         _attach_rosen_sheet(output, None)
@@ -933,7 +938,12 @@ def _group_paddle_lines_by_row(lines: list, y_tolerance: int = 15) -> list:
 
 def _extract_joso_columns(output: dict) -> Optional[dict]:
     """Extract the 7 target columns from a 常総生協 order image via PaddleOCR lines.
-    Returns a custom_sheet dict ready for the frontend, or None if pattern not found.
+
+    Uses keyword-based column identification so that extra/decorative cells in the
+    header row (which previously inflated the boundary count and shifted all data
+    2 columns to the right) are ignored.  Only keyword-matched header cells
+    contribute to the column x-position map; each data item is then assigned to
+    whichever column centre is nearest.
     """
     lines = output.get("paddle", {}).get("lines", [])
     if not lines:
@@ -954,34 +964,34 @@ def _extract_joso_columns(output: dict) -> Optional[dict]:
         return None
 
     header_row = rows[header_idx]
-    n_cols = min(7, len(header_row))  # cap at 7, skipping 金額 column if present
-    if n_cols < 4:
+
+    # Build column-position map using ONLY keyword-matched header cells.
+    # Extra/decorative cells (not matching any known column keyword) are ignored,
+    # preventing their x-positions from creating false column boundaries.
+    col_x: dict = {}  # semantic col index (0-6) -> x centre
+    for item in header_row:
+        text_low = item["text"].lower()
+        for kw, ci in _JOSO_KW_COL:
+            if kw in text_low and ci not in col_x:
+                col_x[ci] = item["x"]
+                break
+
+    if len(col_x) < 4:
         return None
 
-    target_headers = _JOSO_TARGET_HEADERS[:n_cols]
+    n_cols = 7
 
-    # Build boundaries from ALL header columns so cells in the 8th+ columns
-    # get a correct index (≥ n_cols) and are safely skipped below.
-    all_col_xs = [item["x"] for item in header_row]
-    bounds: list = []
-    for i in range(len(all_col_xs) - 1):
-        bounds.append((all_col_xs[i] + all_col_xs[i + 1]) / 2)
-    bounds.append(float("inf"))
+    def _nearest_col(x: float) -> int:
+        """Return the semantic column index whose x-centre is closest to x."""
+        return min(col_x, key=lambda ci: abs(col_x[ci] - x))
 
-    def _col(x: float) -> int:
-        for i, b in enumerate(bounds):
-            if x < b:
-                return i
-        return len(bounds) - 1
-
-    sheet_rows = [target_headers]
+    sheet_rows = [_JOSO_TARGET_HEADERS]
     for row in rows[header_idx + 1:]:
         cells = [""] * n_cols
         for item in row:
-            ci = _col(item["x"])
-            if ci < n_cols:
-                t = item["text"].strip()
-                cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
+            ci = _nearest_col(item["x"])
+            t = item["text"].strip()
+            cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
         # Only keep rows where the first cell looks like an OCR number (integer)
         if cells[0].strip() and re.match(r"^\d+$", cells[0].strip().replace(" ", "")):
             sheet_rows.append(cells)
@@ -2333,199 +2343,26 @@ def _hai_lines_from_pdf(pdf_path: str) -> list:
         })
     return lines
 
-# 三徳: 商品名 | 産地 | 規格 | MM/DD × N | 総計 — keep every header & cell (incl. 0).
-_SAN_FIXED = ["商品名", "産地", "規格"]
-
-
-def _is_santoku_client(client_data: Optional[dict]) -> bool:
-    """True for code=santoku only — not 千葉_群馬 / chiba santoku / others."""
-    return _client_profile(client_data) == "santoku"
-
-
-def _should_extract_santoku(client_data: Optional[dict], text: str) -> bool:
-    if _client_code(client_data):
-        return _is_santoku_client(client_data)
-    # Unassigned scan fallback: require 三徳 glyph, not the english code.
-    return "三徳" in (text or "")
-
-
-def _san_date_label(text: str) -> str:
-    """MM/DD zero-padded date header for 三徳 (sample uses 11/02 … 11/08)."""
-    raw = _hai_date_label(text)
-    if not raw:
-        return ""
-    try:
-        month_s, day_s = raw.split("/", 1)
-        return f"{int(month_s):02d}/{int(day_s):02d}"
-    except Exception:
-        return raw
-
-
-def _extract_santoku_rows(lines: list) -> Optional[list]:
-    """Extract 商品名/産地/規格 + all date cols + 総計. Never drop 0 or blank-qty rows with a name."""
-    items = _hai_items(lines)
-    if not items:
-        return None
-
-    date_hits = [(it, _san_date_label(it["text"])) for it in items if _san_date_label(it["text"])]
-    if not date_hits:
-        return None
-
-    _y_bk: dict = {}
-    for it, _ in date_hits:
-        bk = round(it["y"] / 20) * 20
-        _y_bk[bk] = _y_bk.get(bk, 0) + 1
-    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
-    HDR_TOL = 25
-
-    date_anchors: list = []
-    seen_xc: list = []
-    for it, lbl in date_hits:
-        if abs(it["y"] - hdr_y) > HDR_TOL:
-            continue
-        if any(abs(it["xc"] - sx) < 15 for sx in seen_xc):
-            continue
-        seen_xc.append(it["xc"])
-        date_anchors.append({"xc": it["xc"], "label": lbl})
-    date_anchors.sort(key=lambda a: a["xc"])
-    if not date_anchors:
-        return None
-
-    first_date_xc = date_anchors[0]["xc"]
-    last_date_xc = date_anchors[-1]["xc"]
-
-    left_hdr = [
-        it for it in items
-        if abs(it["y"] - hdr_y) <= HDR_TOL and it["xc"] < first_date_xc - 10
-    ]
-    left_hdr.sort(key=lambda a: a["xc"])
-
-    _san_fixed_norm = [_hai_compact(s) for s in _SAN_FIXED]
-    fixed_anchors: list = []
-    for i, it in enumerate(left_hdr):
-        t_norm = _hai_compact(it["text"])
-        if t_norm in _san_fixed_norm:
-            label = _SAN_FIXED[_san_fixed_norm.index(t_norm)]
-        elif i < len(_SAN_FIXED):
-            label = _SAN_FIXED[i]
-        else:
-            continue  # ignore extra left-of-date header noise
-        fixed_anchors.append({"xc": it["xc"], "label": label})
-
-    # Always keep all three fixed columns (estimate missing ones).
-    if len(fixed_anchors) < len(_SAN_FIXED):
-        have = {a["label"] for a in fixed_anchors}
-        margin = max(5.0, first_date_xc * 0.04)
-        span = max(1.0, first_date_xc - margin)
-        n = len(_SAN_FIXED)
-        for i, label in enumerate(_SAN_FIXED):
-            if label in have:
-                continue
-            fixed_anchors.append({"xc": margin + (i + 0.5) * span / n, "label": label})
-        fixed_anchors.sort(key=lambda a: a["xc"])
-        # Re-label left→right as 商品名/産地/規格 so order is stable.
-        fixed_anchors = [
-            {"xc": a["xc"], "label": _SAN_FIXED[i]}
-            for i, a in enumerate(fixed_anchors[: len(_SAN_FIXED)])
-        ]
-
-    # 総計: right of last date; always present (estimate if OCR missed the header glyph).
-    right_hdr = sorted(
-        [it for it in items if abs(it["y"] - hdr_y) <= HDR_TOL and it["xc"] > last_date_xc + 15],
-        key=lambda a: a["xc"],
-    )
-    if right_hdr:
-        total_xc = right_hdr[0]["xc"]
-    else:
-        # Estimate one column width past the last date.
-        if len(date_anchors) >= 2:
-            gap = date_anchors[-1]["xc"] - date_anchors[-2]["xc"]
-        else:
-            gap = max(40.0, (date_anchors[-1]["xc"] - first_date_xc) / max(1, len(date_anchors)))
-        total_xc = date_anchors[-1]["xc"] + gap
-    total_anchor = {"xc": total_xc, "label": "総計"}
-
-    anchors = fixed_anchors + date_anchors + [total_anchor]
-    if len(anchors) < 4:
-        return None
-
-    header = [a["label"] for a in anchors]
-
-    bounds = [-float("inf")]
-    for i in range(len(anchors) - 1):
-        bounds.append((anchors[i]["xc"] + anchors[i + 1]["xc"]) / 2.0)
-    bounds.append(float("inf"))
-
-    def _col(xc_val: float) -> int:
-        for i in range(len(anchors)):
-            if bounds[i] <= xc_val < bounds[i + 1]:
-                return i
-        return 0
-
-    rows_map: dict = {}
-    for it in items:
-        if abs(it["y"] - hdr_y) <= HDR_TOL:
-            continue
-        rk = round(it["y"] / 20) * 20
-        rows_map.setdefault(rk, []).append(it)
-
-    sheet_rows: list = [header]
-    for rk in sorted(rows_map):
-        cells = [""] * len(anchors)
-        for it in rows_map[rk]:
-            t = it["text"].strip()
-            if not t:
-                continue
-            ci = _col(it["xc"])
-            cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
-        # Keep every non-empty row — including rows whose qty cells are "0".
-        if any(c.strip() for c in cells):
-            sheet_rows.append(cells)
-
-    return sheet_rows if len(sheet_rows) > 1 else None
-
-
-def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
-    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
-    if not _should_extract_santoku(client_data, text):
-        return
-
-    rows = None
-    pdf_path = str(output.get("_hai_pdf") or "")
-    if pdf_path:
-        pdf_lines = _hai_lines_from_pdf(pdf_path)
-        if pdf_lines:
-            rows = _extract_santoku_rows(pdf_lines)
-
-    if not rows:
-        ocr_lines = (output.get("paddle") or {}).get("lines") or []
-        if ocr_lines:
-            rows = _extract_santoku_rows(ocr_lines)
-
-    if not rows:
-        return
-    output.setdefault("custom_sheets", []).insert(
-        0, {"name": "三徳 OCR", "rows": rows, "headerIdx": 0, "hasHeader": True}
-    )
-    headers = rows[0]
-    output["santoku_extracted_rows"] = [
-        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
-        for row in rows[1:]
-    ]
-
 
 # ローゼン: printed 商品コード/名・入り数/原価/総数/dates →
-# output 商品コード | 商品名 | 規格 | 数量 | 単価 | dates
+# output 商品コード | 商品名 | 入り数 | 原価 | 総数 | dates
 # (特売 and 金額 are skipped — not data columns)
-_ROSEN_OUT_FIXED = ["商品コード", "商品名", "規格", "数量", "単価"]
+_ROSEN_OUT_FIXED = ["商品コード", "商品名", "入り数", "原価", "総数"]
 _ROSEN_DATE_WD_RE = re.compile(
     r"(\d{1,2})\s*[/／]\s*(\d{1,2})\s*[（(]\s*([月火水木金土日])\s*[）)]"
 )
 _ROSEN_JAN_RE = re.compile(r"(\d{8,14})")
 _ROSEN_COST_RE = re.compile(r"^\d{1,5}(?:[.,]\d{1,2})$")
-_ROSEN_IRISU_RE = re.compile(r"(パック|袋|本|個|玉|束|箱|ケース|入り|入)", re.IGNORECASE)
-_ROSEN_QTY_RE = re.compile(r"^\d{1,4}$")
+_ROSEN_IRISU_RE = re.compile(r"(パック|パツク|袋|本|個|玉|束|箱|ケース|入り|入)", re.IGNORECASE)
+_ROSEN_QTY_RE = re.compile(r"^\d{1,5}$")
+# Standalone ordering-notes that are NOT product names (anchored so they don't strip
+# text like "特別栽培小松菜250G袋" which IS a product name).
+_ROSEN_SKIP_NOTE_RE = re.compile(r"^(週間値決め|[特持寺]別栽培|週間値)$")
 _ROSEN_WD_ONLY_RE = re.compile(r"^[（(]?[月火水木金土日][）)]?$")
+_ROSEN_ORIGIN_RE = re.compile(
+    r"^(千葉|群馬|茨城|埼玉|神奈川|東京|静岡|長野|北海道|青森|山形|栃木|福島|新潟|岩手|宮城|秋田"
+    r"|福岡|熊本|宮崎|鹿児島|沖縄|愛知|三重|京都|大阪|兵庫|岡山|広島|高知|徳島|香川|愛媛)$"
+)
 
 
 def _is_rosen_client(client_data: Optional[dict]) -> bool:
@@ -2573,7 +2410,7 @@ def _rosen_pair_date_weekdays(hdr_items: list) -> list:
             for j, other in enumerate(hdr_items):
                 if j == i or j in used:
                     continue
-                if abs(other["y"] - it["y"]) > 18 or abs(other["xc"] - it["xc"]) > 55:
+                if abs(other["y"] - it["y"]) > 18 or abs(other["xc"] - it["xc"]) > 70:
                     continue
                 wd = _hai_weekday(other["text"])
                 if not wd and _ROSEN_WD_ONLY_RE.match(_hai_compact(other["text"]) or ""):
@@ -2594,6 +2431,8 @@ def _rosen_content_role(text: str) -> str:
     c = _hai_compact(t)
     if re.fullmatch(r"\d{8,14}", c):
         return "jan"
+    if _ROSEN_ORIGIN_RE.match(c):
+        return "origin"  # prefecture/origin label beside JAN — skip
     if _ROSEN_COST_RE.match(c.replace(",", ".")):
         return "cost"  # 原価 → 単価
     if re.match(r"^\d{1,4}", c) and _ROSEN_IRISU_RE.search(c):
@@ -2712,7 +2551,11 @@ def _extract_rosen_rows(lines: list) -> Optional[list]:
     if len(jan_anchors) >= 1:
         clusters: list = [[] for _ in jan_anchors]
         for it in body:
-            best_i = min(range(len(jan_anchors)), key=lambda i: abs(it["y"] - jan_anchors[i]["y"]))
+            # Use the last JAN that starts at or above this item's y-position,
+            # so a product-name line below JAN-1 always belongs to JAN-1's cluster
+            # even when it sits close to JAN-2 above.
+            preceding = [i for i, ja in enumerate(jan_anchors) if ja["y"] <= it["y"] + 4]
+            best_i = max(preceding) if preceding else 0
             clusters[best_i].append(it)
     else:
         body_sorted = sorted(body, key=lambda a: a["y"])
@@ -2758,10 +2601,12 @@ def _extract_rosen_rows(lines: list) -> Optional[list]:
                     cells[0] = code
                 elif not cells[0]:
                     cells[0] = re.sub(r"\D", "", t) or t
+            elif role == "origin":
+                pass  # prefecture/supplier label — not part of product name
             elif role == "irisu":
-                _put(cells, 2, t)  # 規格
+                _put(cells, 2, t)  # 入り数
             elif role == "cost":
-                _put(cells, 4, t)  # 単価
+                _put(cells, 3, t)  # 原価
             elif role == "qty":
                 pending_qty.append(it)
             else:
@@ -2769,7 +2614,8 @@ def _extract_rosen_rows(lines: list) -> Optional[list]:
 
         # Leftover product text → 商品名 (and split JAN if jammed together).
         if product_bits:
-            blob = " ".join(product_bits)
+            filtered_bits = [b for b in product_bits if not _ROSEN_SKIP_NOTE_RE.search(b)]
+            blob = " ".join(filtered_bits)
             code, name = _rosen_split_code_name(blob)
             if code and not cells[0]:
                 cells[0] = code
@@ -2785,26 +2631,28 @@ def _extract_rosen_rows(lines: list) -> Optional[list]:
                 cells[0] = code
                 cells[1] = name
 
-        # Bare integers left of dates → 数量 (総数), not 規格/単価.
+        # Bare integers left of dates → 原価 (index 3) or 総数 (index 4) by x-proximity.
         for it in pending_qty:
             t = it["text"].strip()
-            if not cells[3]:
-                # Prefer nearest among irisu/cost/total; force 数量 when others filled.
-                dists = [
-                    (abs(it["xc"] - print_anchors["irisu"]), "irisu"),
-                    (abs(it["xc"] - print_anchors["cost"]), "cost"),
-                    (abs(it["xc"] - print_anchors["total"]), "total"),
-                ]
-                dists.sort()
-                best = dists[0][1]
-                if best != "total" and (cells[2] if best == "irisu" else cells[4]):
-                    best = "total"
-                if best == "total" or not cells[3]:
-                    _put(cells, 3, t)  # 数量
+            dists = [
+                (abs(it["xc"] - print_anchors["irisu"]), "irisu"),
+                (abs(it["xc"] - print_anchors["cost"]), "cost"),
+                (abs(it["xc"] - print_anchors["total"]), "total"),
+            ]
+            dists.sort()
+            best = dists[0][1]
+            if best == "irisu":
+                if not cells[2]:
+                    _put(cells, 2, t)  # 入り数
                 else:
-                    _put(cells, 3, t)
+                    _put(cells, 4, t)  # 総数 (fallback)
+            elif best == "cost":
+                if not cells[3]:
+                    _put(cells, 3, t)  # 原価
+                else:
+                    _put(cells, 4, t)  # 総数 (fallback)
             else:
-                _put(cells, 3, t)
+                _put(cells, 4, t)  # 総数
 
         if not any(cells[i].strip() for i in range(n_fixed)):
             continue

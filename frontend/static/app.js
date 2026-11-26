@@ -1,4 +1,4 @@
-/* OCR System — app.js */
+﻿/* OCR System — app.js */
 "use strict";
 
 // When opened as file:// the browser can't resolve relative /api paths.
@@ -71,7 +71,7 @@ function _clientOcrProfileLabel(clientOrCode) {
   return ({
     haibukiya_layout: '専用OCR（灰吹屋レイアウト）',
     wald: '専用OCR（ワルドデリカ）',
-    santoku: '専用OCR（三徳）',
+
     rosen: '専用OCR（ローゼン）',
     joso: '専用OCR（常総）',
     chiba_gunma: '専用OCR（千葉_群馬）',
@@ -169,7 +169,7 @@ const TODAY_FMT_LABELS = {
   greenworld: 'グリーンワールド 発注書',
   rosen: 'ローゼン 発注リスト',
   worlddelica: 'ワールドデリカ 発注書',
-  santoku: '三徳 発注書',
+
   josoSeikyo: '常総生協',
 };
 const TODAY_ORDER_FORMATS = {
@@ -296,19 +296,7 @@ const TODAY_ORDER_FORMATS = {
     defaultDate: '2026-10-25',
     titleMatch: 'ワールドデリカ',
   },
-  santoku: {
-    cols: 11,
-    dayStartCol: 3,
-    dayStep: 1,
-    dayCount: 7,
-    storageKey: 'ocr_today_order_sheet_v1_santoku',
-    legacyStorageKey: null,
-    xlsxFile: 'santoku_order.xlsx',
-    downloadName: '発注書_株式会社三徳.xlsx',
-    csvName: '三徳_発注書.csv',
-    defaultDate: '2026-11-02',
-    titleMatch: '三徳',
-  },
+
   josoSeikyo: {
     cols: 8,
     dayStartCol: null,
@@ -362,12 +350,7 @@ const TODAY_WORLDDELICA_PRESETS = [
   { date: '', name: '有機フィノッキオ', qty: '', unit: '袋', note: '' },
   { date: '', name: '群馬県産有機カリーノケール5入', qty: '', unit: '箱', note: '' },
 ];
-const TODAY_SANTOKU_PRESETS = [
-  { name: 'ベジコープ 小松菜', origin: '千葉・茨城', spec: '200g', days: Array(7).fill('') },
-  { name: 'ベジコープ　ベビーリーフ', origin: '千葉', spec: '４０ｇ', days: ['1', '0', '0', '1', '0', '0', '0'] },
-  { name: 'ベジコープ グリーンリーフ', origin: '千葉・群馬', spec: 'L', days: Array(7).fill('') },
-  { name: 'ベジコープ サニーレタス', origin: '千葉・群馬', spec: 'L', days: Array(7).fill('') },
-];
+
 const TODAY_JOSO_PRESETS = [
   { ocr: '51', name: '館野さんの梨（新高）', spec: '2〜3玉（約1kg）', tanka: '470', irisu: '1' },
   { ocr: '70', name: 'レタス', spec: '1玉', tanka: '170', irisu: '1' },
@@ -622,37 +605,6 @@ function _createTodayOrderInitialRows(fmt = _todayOrderCurrentFormat) {
     return rows;
   }
 
-  if (fmt === 'santoku') {
-    const cfg = TODAY_ORDER_FORMATS.santoku;
-    const ncols = cfg.cols;
-    const pad = (text) => [text, ...Array(ncols - 1).fill('')];
-    const [sy, sm, sd] = cfg.defaultDate.split('-').map(Number);
-    const _stWdays = ['日', '月', '火', '水', '木', '金', '土'];
-    const autoDateLabels = [];
-    for (let i = 0; i < cfg.dayCount; i++) {
-      const dt = new Date(sy, sm - 1, sd + i);
-      const mm = String(dt.getMonth() + 1).padStart(2, '0');
-      const dd = String(dt.getDate()).padStart(2, '0');
-      autoDateLabels.push(`${mm}/${dd}\n${_stWdays[dt.getDay()]}`);
-    }
-    const rows = [
-      { type: 'title',  cells: pad('発注書　株式会社三徳') },
-      { type: 'meta',   cells: pad('宛先：株式会社ベジコープ 御中　／　発注者：㈱三徳 中小原') },
-      { type: 'meta',   cells: pad(`対象期間：2026年${sm}月${sd}日〜`) },
-      { type: 'spacer', cells: Array(ncols).fill('') },
-      { type: 'header', cells: ['商品名', '産地', '規格', ...autoDateLabels, '総計'] },
-      ...TODAY_SANTOKU_PRESETS.map(p => ({
-        type: 'item',
-        cells: [p.name, p.origin, p.spec, ...Array(cfg.dayCount).fill(''), '']
-      })),
-      { type: 'spacer', cells: Array(ncols).fill('') },
-      { type: 'note',   cells: pad(`※ いつもお世話になっております。${sm}/${sd}〜の発注書です。宜しくお願いします。`) },
-    ];
-    for (let i = 0; i < 4; i++) {
-      rows.push({ type: 'data', cells: Array(ncols).fill('') });
-    }
-    return rows;
-  }
 
   if (fmt === 'josoSeikyo') {
     const cfg = TODAY_ORDER_FORMATS.josoSeikyo;
@@ -960,11 +912,10 @@ function _renderTodayPresetChips() {
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
   const isWorldDelica = _todayOrderCurrentFormat === 'worlddelica';
-  const isSantoku = _todayOrderCurrentFormat === 'santoku';
   const isJosoSeikyo = _todayOrderCurrentFormat === 'josoSeikyo';
   const items = isHaibukiya
     ? TODAY_HAIBUKIYA_PRESETS.map(p => p.name)
-    : (isProps ? TODAY_PROPS_PRESETS.map(p => p.name) : (isNationalAzabu ? TODAY_NATIONAL_AZABU_PRESETS.map(p => p.name) : (isTsukiji ? TODAY_TSUKIJI_PRESETS.map(p => p.name) : (isNanohana ? TODAY_NANOHANA_PRESETS.map(p => p.name) : (isFusui ? TODAY_FUSUI_PRESETS.map(p => p.name) : (isGreenworld ? TODAY_GREENWORLD_PRESETS.map(p => p.name) : (isRosen ? TODAY_ROSEN_PRESETS.map(p => p.name) : (isWorldDelica ? TODAY_WORLDDELICA_PRESETS.map(p => p.name) : (isSantoku ? TODAY_SANTOKU_PRESETS.map(p => p.name) : (isJosoSeikyo ? TODAY_JOSO_PRESETS.map(p => p.name) : TODAY_PRESET_ITEMS))))))))));
+    : (isProps ? TODAY_PROPS_PRESETS.map(p => p.name) : (isNationalAzabu ? TODAY_NATIONAL_AZABU_PRESETS.map(p => p.name) : (isTsukiji ? TODAY_TSUKIJI_PRESETS.map(p => p.name) : (isNanohana ? TODAY_NANOHANA_PRESETS.map(p => p.name) : (isFusui ? TODAY_FUSUI_PRESETS.map(p => p.name) : (isGreenworld ? TODAY_GREENWORLD_PRESETS.map(p => p.name) : (isRosen ? TODAY_ROSEN_PRESETS.map(p => p.name) : (isWorldDelica ? TODAY_WORLDDELICA_PRESETS.map(p => p.name) : (isJosoSeikyo ? TODAY_JOSO_PRESETS.map(p => p.name) : TODAY_PRESET_ITEMS)))))))));
 
   if (modalEl) {
     modalEl.innerHTML =
@@ -1047,13 +998,6 @@ function _renderTodayPresetChips() {
             if (!firstAdded) firstAdded = tr;
           }
         });
-      } else if (_todayOrderCurrentFormat === 'santoku') {
-        TODAY_SANTOKU_PRESETS.forEach(p => {
-          if (!existing.has(p.name)) {
-            const tr = _appendTodayModalItemRow({ ...p, days: [...p.days] });
-            if (!firstAdded) firstAdded = tr;
-          }
-        });
       } else {
         TODAY_PRESET_ITEMS.forEach(pName => {
           if (!existing.has(pName)) {
@@ -1102,9 +1046,7 @@ async function switchTodayOrderFormat(fmt) {
                           ? '商品コード・商品名・備考で検索…'
                           : (nextFmt === 'worlddelica'
                               ? '納品日・商品名・備考で検索…'
-                              : (nextFmt === 'santoku'
-                                  ? '商品名・産地・規格で検索…'
-                                  : (nextFmt === 'props_japan' ? '品番・品名・単位で検索…' : '品目・単位・備考で検索…'))))))));
+                              : (nextFmt === 'props_japan' ? '品番・品名・単位で検索…' : '品目・単位・備考で検索…')))))));
   }
 
   _renderTodayPresetChips();
@@ -1131,9 +1073,7 @@ async function switchTodayOrderFormat(fmt) {
                                  ? '発注書フォーマットを「株式会社相鉄ローゼン（13列・7日間）」に切り替えました'
                                  : (nextFmt === 'worlddelica'
                                      ? '発注書フォーマットを「株式会社ワールドデリカ（5列）」に切り替えました'
-                                     : (nextFmt === 'santoku'
-                                         ? '発注書フォーマットを「株式会社三徳（11列・7日間＋総計）」に切り替えました'
-                                         : '発注書フォーマットを「千葉自動発注書（8列）」に切り替えました')))))))));
+                                     : '発注書フォーマットを「千葉自動発注書（8列）」に切り替えました'))))))));
   showToast(fmtToast);
 }
 
@@ -1162,7 +1102,7 @@ function _getTodayHeaderDateSpan() {
     if (_todayOrderCurrentFormat === 'greenworld') return '10/8〜10/11';
     if (_todayOrderCurrentFormat === 'rosen') return '10/24〜10/30';
     if (_todayOrderCurrentFormat === 'worlddelica') return '10/25〜10/29';
-    if (_todayOrderCurrentFormat === 'santoku') return '11/02〜11/08';
+
     if (_todayOrderCurrentFormat === 'josoSeikyo') return '10/29';
     return '10/26〜10/31';
   }
@@ -1200,11 +1140,7 @@ function _getTodayHeaderDateSpan() {
   if (_todayOrderCurrentFormat === 'worlddelica') {
     return '10/25〜10/29';
   }
-  if (_todayOrderCurrentFormat === 'santoku') {
-    const startRaw = String(hdr.cells[3] || '').split('\n')[0].trim() || '9/28';
-    const endRaw = String(hdr.cells[8] || '').split('\n')[0].trim() || '10/3';
-    return `${startRaw}〜${endRaw}`;
-  }
+
   if (_todayOrderCurrentFormat === 'josoSeikyo') {
     return '10/29';
   }
@@ -1214,7 +1150,7 @@ function _getTodayHeaderDateSpan() {
 }
 
 function _syncTodayOrderMergedNotice() {
-  if (_todayOrderCurrentFormat === 'haibukiya' || _todayOrderCurrentFormat === 'props_japan' || _todayOrderCurrentFormat === 'national_azabu' || _todayOrderCurrentFormat === 'tsukiji' || _todayOrderCurrentFormat === 'nanohana' || _todayOrderCurrentFormat === 'fusui' || _todayOrderCurrentFormat === 'greenworld' || _todayOrderCurrentFormat === 'rosen' || _todayOrderCurrentFormat === 'worlddelica' || _todayOrderCurrentFormat === 'santoku' || _todayOrderCurrentFormat === 'josoSeikyo') return;
+  if (_todayOrderCurrentFormat === 'haibukiya' || _todayOrderCurrentFormat === 'props_japan' || _todayOrderCurrentFormat === 'national_azabu' || _todayOrderCurrentFormat === 'tsukiji' || _todayOrderCurrentFormat === 'nanohana' || _todayOrderCurrentFormat === 'fusui' || _todayOrderCurrentFormat === 'greenworld' || _todayOrderCurrentFormat === 'rosen' || _todayOrderCurrentFormat === 'worlddelica' || _todayOrderCurrentFormat === 'josoSeikyo') return;
   const hasItems = _todayOrderRows.some(r => r.type === 'item');
   if (hasItems) {
     _todayOrderRows = _todayOrderRows.filter(r => r.type !== 'merged');
@@ -1285,10 +1221,6 @@ function _getTodayRowCellClass(rowObj, ci, val) {
       else cls += ' today-xls-header-center';
     } else if (_todayOrderCurrentFormat === 'worlddelica') {
       if (ci === 1) cls += ' today-xls-header-left';
-      else if (ci === 2) cls += ' today-xls-header-right';
-      else cls += ' today-xls-header-center';
-    } else if (_todayOrderCurrentFormat === 'santoku') {
-      if (ci === 0) cls += ' today-xls-header-left';
       else if (ci === 2) cls += ' today-xls-header-right';
       else cls += ' today-xls-header-center';
     } else if (isJoso) {
@@ -1365,12 +1297,6 @@ function _getTodayRowCellClass(rowObj, ci, val) {
     else if (ci === 2) cls += ' today-xls-num';
     else if (ci === 3) cls += ' today-xls-item-unit';
     else if (ci === 4) cls += ' today-xls-note';
-  } else if (_todayOrderCurrentFormat === 'santoku') {
-    if (rowObj.type === 'item' && ci === 0) cls += ' today-xls-item-name';
-    else if (ci === 1) cls += ' today-xls-text';
-    else if (ci === 2) cls += ' today-xls-text';
-    else if (ci >= 3 && ci <= 8) cls += ' today-xls-num today-cell-day';
-    else if (ci === 9) cls += ' today-xls-num';
   } else if (isJoso) {
     if (ci === 0) cls += ' today-xls-num';
     else if (ci === 1) cls += rowObj.type === 'item' ? ' today-xls-item-name' : ' today-xls-text';
@@ -1623,16 +1549,6 @@ function _renderTodayModalTableHead(isoDateStr) {
         <th style="min-width:140px">備考</th>
         <th style="width:42px"></th>
       </tr>`;
-  } else if (_todayOrderCurrentFormat === 'santoku') {
-    thead.innerHTML =
-      `<tr>
-        <th style="width:32px">#</th>
-        <th style="min-width:160px">商品名 <span class="required">*</span></th>
-        <th style="min-width:80px">産地</th>
-        <th style="min-width:80px">規格</th>
-        ${dayLabels.map((lbl, idx) => `<th id="todayModalDayHdr${idx}" style="width:60px">${esc(lbl)}</th>`).join('')}
-        <th style="width:42px"></th>
-      </tr>`;
   } else {
     thead.innerHTML =
       `<tr>
@@ -1866,18 +1782,6 @@ function _appendTodayModalItemRow(itemData = null) {
     tr.appendChild(qtyTd);
     tr.appendChild(unitTd);
     tr.appendChild(noteTd);
-  } else if (_todayOrderCurrentFormat === 'santoku') {
-    const { td: nameTd }  = makeInput('today-m-name', '商品名', data.name || '');
-    const { td: origTd }  = makeInput('today-m-origin', '産地', data.origin || '');
-    const { td: specTd }  = makeInput('today-m-spec', '規格', data.spec || '');
-    tr.appendChild(nameTd);
-    tr.appendChild(origTd);
-    tr.appendChild(specTd);
-    const daysArr = Array.isArray(data.days) ? data.days : [];
-    for (let d = 0; d < 6; d++) {
-      const { td: dayTd } = makeInput('today-m-day', '', daysArr[d] != null ? String(daysArr[d]) : '');
-      tr.appendChild(dayTd);
-    }
   } else if (_todayOrderCurrentFormat === 'josoSeikyo') {
     const { td: ocrTd }   = makeInput('today-m-ocr', 'OCR No.', data.ocr || '');
     const { td: nameTd }  = makeInput('today-m-name', '商品名', data.name || '');
@@ -2036,12 +1940,9 @@ function _fillTodayModalPreset(presetName) {
                                  ? (TODAY_ROSEN_PRESETS.find(p => p.name === presetName) || { code: '', name: presetName, irisu: '', cost: '', total: '', days: Array(7).fill(''), note: '' })
                                  : (_todayOrderCurrentFormat === 'worlddelica'
                                      ? (TODAY_WORLDDELICA_PRESETS.find(p => p.name === presetName) || { date: '', name: presetName, qty: '', unit: '', note: '' })
-                                     : (_todayOrderCurrentFormat === 'santoku'
-                                         ? (TODAY_SANTOKU_PRESETS.find(p => p.name === presetName) || { name: presetName, origin: '', spec: '', days: Array(7).fill('') })
-                                         : (_todayOrderCurrentFormat === 'josoSeikyo'
-                                             ? (TODAY_JOSO_PRESETS.find(p => p.name === presetName) || { ocr: '', name: presetName, spec: '', tanka: '', irisu: '1' })
-                                             : { name: presetName, unit: '', days: Array(6).fill('') }))))))))));
-  const emptyRow = Array.from(tbody.children).find(tr => {
+                                     : (_todayOrderCurrentFormat === 'josoSeikyo'
+                                         ? (TODAY_JOSO_PRESETS.find(p => p.name === presetName) || { ocr: '', name: presetName, spec: '', tanka: '', irisu: '1' })
+                                         : { name: presetName, unit: '', days: Array(6).fill('') })))))))));  const emptyRow = Array.from(tbody.children).find(tr => {
     const inp = tr.querySelector('.today-m-name');
     return inp && !inp.value.trim();
   });
@@ -2133,13 +2034,6 @@ function _fillTodayModalPreset(presetName) {
       if (emptyRow.querySelector('.today-m-unit')) emptyRow.querySelector('.today-m-unit').value = presetObj.unit || '';
       if (emptyRow.querySelector('.today-m-note')) emptyRow.querySelector('.today-m-note').value = presetObj.note || '';
       (emptyRow.querySelector('.today-m-qty') || emptyRow.querySelector('.today-m-name'))?.focus();
-    } else if (_todayOrderCurrentFormat === 'santoku') {
-      emptyRow.querySelector('.today-m-name').value = presetObj.name || '';
-      if (emptyRow.querySelector('.today-m-origin')) emptyRow.querySelector('.today-m-origin').value = presetObj.origin || '';
-      if (emptyRow.querySelector('.today-m-spec')) emptyRow.querySelector('.today-m-spec').value = presetObj.spec || '';
-      const dayInps = Array.from(emptyRow.querySelectorAll('.today-m-day'));
-      dayInps.forEach((inp, idx) => { inp.value = (presetObj.days && presetObj.days[idx]) || ''; });
-      dayInps[0]?.focus();
     } else if (_todayOrderCurrentFormat === 'josoSeikyo') {
       if (emptyRow.querySelector('.today-m-ocr')) emptyRow.querySelector('.today-m-ocr').value = presetObj.ocr || '';
       emptyRow.querySelector('.today-m-name').value = presetObj.name || '';
@@ -2170,7 +2064,6 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
   const isWorldDelica = _todayOrderCurrentFormat === 'worlddelica';
-  const isSantoku = _todayOrderCurrentFormat === 'santoku';
   const isJosoSeikyo = _todayOrderCurrentFormat === 'josoSeikyo';
 
   const modalBox = backdrop.querySelector('.modal-box');
@@ -2199,11 +2092,9 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                                   ? '※ 商品コード・商品名・入数・原価・総数・7日分の発注数・備考を入力してください。'
                                   : (isWorldDelica
                                       ? '※ 納品日・商品名・数量・単位・備考を入力してください。'
-                                      : (isSantoku
-                                          ? '※ 商品名・産地・規格・日別数量を入力してください。総計は自動計算されます。'
-                                          : (isJosoSeikyo
-                                              ? '※ OCR No.・商品名・規格・単価・入数・発注数を入力してください。納品数・金額は自動計算されます。'
-                                              : '※ 品目名と単位（cs, p, kg, 束, 袋, 箱, 本, 個 など）は必須です。'))))))))));
+                                      : (isJosoSeikyo
+                                          ? '※ OCR No.・商品名・規格・単価・入数・発注数を入力してください。納品数・金額は自動計算されます。'
+                                          : '※ 品目名と単位（cs, p, kg, 束, 袋, 箱, 本, 個 など）は必須です。')))))))));
   }
 
   const baseIso = _extractTodayBaseIsoDate();
@@ -2313,14 +2204,7 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                                           unit: row.cells[3] || '',
                                           note: row.cells[4] || '',
                                         })
-                                      : (isSantoku
-                                          ? _appendTodayModalItemRow({
-                                              name: row.cells[0] || '',
-                                              origin: row.cells[1] || '',
-                                              spec: row.cells[2] || '',
-                                              days: row.cells.slice(3, 9),
-                                            })
-                                          : (isJosoSeikyo
+                                      : (isJosoSeikyo
                                               ? _appendTodayModalItemRow({
                                                   ocr: row.cells[0] || '',
                                                   name: row.cells[1] || '',
@@ -2333,7 +2217,7 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                                                   name: row.cells[0] || '',
                                                   unit: row.cells[1] || '',
                                                   days: row.cells.slice(2, 8),
-                                                })))))))))));
+                                                }))))))))));
     if (delBtn) delBtn.classList.remove('hidden');
     focusEl = tr?.querySelector('.today-m-name');
   } else if (options.fillAllPresets) {
@@ -2367,11 +2251,6 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
       TODAY_WORLDDELICA_PRESETS.forEach((p, idx) => {
         const tr = _appendTodayModalItemRow({ ...p });
         if (idx === 0) focusEl = tr?.querySelector('.today-m-qty');
-      });
-    } else if (isSantoku) {
-      TODAY_SANTOKU_PRESETS.forEach((p, idx) => {
-        const tr = _appendTodayModalItemRow({ ...p, days: [...p.days] });
-        if (idx === 0) focusEl = tr?.querySelector('.today-m-day');
       });
     } else if (isJosoSeikyo) {
       TODAY_JOSO_PRESETS.forEach((p, idx) => {
@@ -2419,11 +2298,6 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
         const tr1 = _appendTodayModalItemRow({ ...pObj });
         _appendTodayModalItemRow({ date: '', name: '', qty: '', unit: '', note: '' });
         focusEl = tr1?.querySelector('.today-m-qty');
-      } else if (isSantoku) {
-        const pObj = TODAY_SANTOKU_PRESETS.find(p => p.name === presetName) || { name: presetName, origin: '', spec: '', days: Array(7).fill('') };
-        const tr1 = _appendTodayModalItemRow({ ...pObj, days: [...(pObj.days || Array(7).fill(''))] });
-        _appendTodayModalItemRow({ name: '', origin: '', spec: '', days: Array(7).fill('') });
-        focusEl = tr1?.querySelector('.today-m-day');
       } else if (isJosoSeikyo) {
         const pObj = TODAY_JOSO_PRESETS.find(p => p.name === presetName) || { ocr: '', name: presetName, spec: '', tanka: '', irisu: '1' };
         const tr1 = _appendTodayModalItemRow({ ...pObj });
@@ -2441,9 +2315,8 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
       const fusuiBlank = { code: '', name: '', spec: '', qty: '', price: '', amount: '' };
       const worlddelicaBlank = { date: '', name: '', qty: '', unit: '', note: '' };
       const rosenBlank = { code: '', name: '', irisu: '', cost: '', total: '', days: Array(7).fill(''), note: '' };
-      const santokuBlank = { name: '', origin: '', spec: '', days: Array(7).fill('') };
       const josoBlank = { ocr: '', name: '', spec: '', tanka: '', irisu: '1', qty: '' };
-      const blankObj = isNationalAzabu ? naBlank : (isTsukiji ? tsukijiBlank : (isNanohana ? nanohanaBlank : (isFusui ? fusuiBlank : (isWorldDelica ? worlddelicaBlank : (isRosen ? rosenBlank : (isSantoku ? santokuBlank : (isJosoSeikyo ? josoBlank : { category: defCat, name: '', cultivation: '特別栽培', unit: isProps ? 'パック' : '', lot: isProps ? '10' : '', days: Array(isHaibukiya ? 12 : 6).fill('') })))))));
+      const blankObj = isNationalAzabu ? naBlank : (isTsukiji ? tsukijiBlank : (isNanohana ? nanohanaBlank : (isFusui ? fusuiBlank : (isWorldDelica ? worlddelicaBlank : (isRosen ? rosenBlank : (isJosoSeikyo ? josoBlank : { category: defCat, name: '', cultivation: '特別栽培', unit: isProps ? 'パック' : '', lot: isProps ? '10' : '', days: Array(isHaibukiya ? 12 : 6).fill('') }))))));
       const tr1 = _appendTodayModalItemRow(blankObj);
       _appendTodayModalItemRow({ ...blankObj });
       _appendTodayModalItemRow({ ...blankObj });
@@ -2535,7 +2408,6 @@ function _renderTodayOrderGrid() {
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
   const isWorldDelica = _todayOrderCurrentFormat === 'worlddelica';
-  const isSantoku = _todayOrderCurrentFormat === 'santoku';
   const isJoso = _todayOrderCurrentFormat === 'josoSeikyo';
   const ncols = _todayColCount();
 
@@ -2553,7 +2425,7 @@ function _renderTodayOrderGrid() {
   let selectedRowIdx = -1;
 
   const table = document.createElement('table');
-  table.className = 'xls-table today-xls-table' + (isHaibukiya ? ' format-haibukiya' : (isNationalAzabu ? ' format-national-azabu' : (isTsukiji ? ' format-tsukiji' : (isProps ? ' format-props-japan' : (isNanohana ? ' format-nanohana' : (isFusui ? ' format-fusui' : (isGreenworld ? ' format-greenworld' : (isRosen ? ' format-rosen' : (isWorldDelica ? ' format-worlddelica' : (isSantoku ? ' format-santoku' : (isJoso ? ' format-joso' : '')))))))))));
+  table.className = 'xls-table today-xls-table' + (isHaibukiya ? ' format-haibukiya' : (isNationalAzabu ? ' format-national-azabu' : (isTsukiji ? ' format-tsukiji' : (isProps ? ' format-props-japan' : (isNanohana ? ' format-nanohana' : (isFusui ? ' format-fusui' : (isGreenworld ? ' format-greenworld' : (isRosen ? ' format-rosen' : (isWorldDelica ? ' format-worlddelica' : (isJoso ? ' format-joso' : ''))))))))));
 
   const colgroup = document.createElement('colgroup');
   const rnCol = document.createElement('col');
@@ -2585,8 +2457,6 @@ function _renderTodayOrderGrid() {
       colEl.className = `today-col-rs-${ci}`;
     } else if (isWorldDelica) {
       colEl.className = `today-col-wd-${ci}`;
-    } else if (isSantoku) {
-      colEl.className = ci >= 3 && ci <= 8 ? 'today-col-st-day' : `today-col-st-${ci}`;
     } else if (isJoso) {
       colEl.className = `today-col-joso-${ci}`;
     } else {
@@ -2628,8 +2498,6 @@ function _renderTodayOrderGrid() {
       th.className = `xls-th-col today-th-rs-${ci}`;
     } else if (isWorldDelica) {
       th.className = `xls-th-col today-th-wd-${ci}`;
-    } else if (isSantoku) {
-      th.className = `xls-th-col today-th-st-${ci}`;
     } else if (isJoso) {
       th.className = `xls-th-col today-th-joso-${ci}`;
     } else {
@@ -2690,7 +2558,7 @@ function _renderTodayOrderGrid() {
     let finalVal = newVal;
     const unitColIdx = isProps ? 2 : (isTsukiji ? 3 : 1);
     const nameColIdx = (isProps || isRosen) ? 1 : (isTsukiji ? 2 : 0);
-    const isUnitCell = !isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isSantoku && !isJoso && ci === unitColIdx && (rowObj.type === 'item' || String(rowObj.cells[nameColIdx] || '').trim());
+    const isUnitCell = !isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && ci === unitColIdx && (rowObj.type === 'item' || String(rowObj.cells[nameColIdx] || '').trim());
     if (isUnitCell) {
       const check = _validateTodayUnit(newVal);
       if (check.valid) {
@@ -2727,11 +2595,9 @@ function _renderTodayOrderGrid() {
                                     ? ` today-td-rs-${ci}`
                                     : (isWorldDelica
                                         ? ` today-td-wd-${ci}`
-                                        : (isSantoku
-                                            ? ` today-td-st-${ci}`
-                                            : (isJoso
-                                                ? ` today-td-joso-${ci}`
-                                                : (ci === 0 ? ' today-td-col-a' : (ci === 1 ? ' today-td-col-1' : ` today-td-col-${ci}`))))))))))))
+                                        : (isJoso
+                                            ? ` today-td-joso-${ci}`
+                                            : (ci === 0 ? ' today-td-col-a' : (ci === 1 ? ' today-td-col-1' : ` today-td-col-${ci}`)))))))))))
       td.className = _getTodayRowCellClass(rowObj, ci, finalVal) + colClass + (selectedRowIdx === ri && selectedColIdx === ci ? ' xls-sel' : '');
       td.textContent = finalVal;
       td.title = finalVal;
@@ -2760,7 +2626,7 @@ function _renderTodayOrderGrid() {
         if (t7) { t7.textContent = totRow.cells[7]; t7.title = totRow.cells[7]; }
       }
     }
-    if (!isHaibukiya && !isNationalAzabu && !isTsukiji && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isSantoku && !isJoso && ci === nameColIdx) {
+    if (!isHaibukiya && !isNationalAzabu && !isTsukiji && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && ci === nameColIdx) {
       const unitTd = cellMatrix[ri]?.[unitColIdx];
       if (unitTd) {
         const unitVal = rowObj.cells[unitColIdx] != null ? String(rowObj.cells[unitColIdx]) : '';
@@ -2780,7 +2646,7 @@ function _renderTodayOrderGrid() {
 
   function startInlineEdit(ri, ci, initialChar = null) {
     if (_isTodayRowSpanned(rows[ri])) ci = 0;
-    const isUnitCol = !isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isSantoku && !isJoso && ci === 1 && rows[ri]?.type !== 'header';
+    const isUnitCol = !isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && ci === 1 && rows[ri]?.type !== 'header';
     if (isUnitCol && initialChar !== null && /^[0-9０-９]$/.test(initialChar)) {
       showToast('単位列には数値を入力できません', true);
       return;
@@ -3044,11 +2910,9 @@ function _renderTodayOrderGrid() {
                                       ? ` today-td-rs-${ci}`
                                       : (isWorldDelica
                                           ? ` today-td-wd-${ci}`
-                                          : (isSantoku
-                                              ? ` today-td-st-${ci}`
-                                              : (isJoso
-                                                  ? ` today-td-joso-${ci}`
-                                                  : (ci === 0 ? ' today-td-col-a' : (ci === 1 ? ' today-td-col-1' : ` today-td-col-${ci}`))))))))))))
+                                          : (isJoso
+                                              ? ` today-td-joso-${ci}`
+                                              : (ci === 0 ? ' today-td-col-a' : (ci === 1 ? ' today-td-col-1' : ` today-td-col-${ci}`)))))))))))
         td.className = _getTodayRowCellClass(rowObj, ci, val) + colClass;
         td.title = val;
         td.textContent = val;
@@ -3149,7 +3013,7 @@ function _renderTodayOrderGrid() {
     };
     cellValEl.oninput = () => {
       if (selectedRowIdx >= 0 && selectedColIdx >= 0) {
-        if (!isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isSantoku && !isJoso && selectedColIdx === 1 && rows[selectedRowIdx]?.type !== 'header' && /[0-9０-９]/.test(cellValEl.value)) {
+        if (!isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && selectedColIdx === 1 && rows[selectedRowIdx]?.type !== 'header' && /[0-9０-９]/.test(cellValEl.value)) {
           cellValEl.value = cellValEl.value.replace(/[0-9０-９]/g, '');
           showToast('単位列には数値を入力できません', true);
         }
@@ -3162,7 +3026,7 @@ function _renderTodayOrderGrid() {
       }
     };
     cellValEl.onkeydown = (e) => {
-      if (!isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isSantoku && !isJoso && selectedColIdx === 1 && rows[selectedRowIdx]?.type !== 'header' && /^[0-9０-９]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (!isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && selectedColIdx === 1 && rows[selectedRowIdx]?.type !== 'header' && /^[0-9０-９]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         showToast('単位列には数値を入力できません', true);
         return;
@@ -3205,7 +3069,7 @@ function _renderTodayOrderGrid() {
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       const unitColIdx = isProps ? 2 : 1;
-      if (!isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isSantoku && !isJoso && selectedColIdx === unitColIdx && rows[selectedRowIdx]?.type !== 'header' && /^[0-9０-９]$/.test(e.key)) {
+      if (!isHaibukiya && !isNationalAzabu && !isNanohana && !isFusui && !isGreenworld && !isRosen && !isWorldDelica && !isJoso && selectedColIdx === unitColIdx && rows[selectedRowIdx]?.type !== 'header' && /^[0-9０-９]$/.test(e.key)) {
         showToast('単位列には数値を入力できません', true);
         return;
       }
@@ -3219,7 +3083,7 @@ function _renderTodayOrderGrid() {
     const itemCount = _countTodayOrderItems();
     const isNanohana = _todayOrderCurrentFormat === 'nanohana';
     const isFusui = _todayOrderCurrentFormat === 'fusui';
-    const fmtLabel = isHaibukiya ? '灰吹屋 発注書' : (isNationalAzabu ? 'ナショナル麻布 発注書' : (isTsukiji ? '築地産直ファーム 発注書' : (isProps ? 'プロップスジャパン 注文書' : (isFusui ? '風水プロジェクト 発注書' : (isNanohana ? 'なのはな生協 発注書' : (isGreenworld ? 'グリーンワールド 発注書' : (isRosen ? '相鉄ローゼン 発注リスト' : (isWorldDelica ? 'ワールドデリカ 発注書' : (isSantoku ? '株式会社三徳 発注書' : '千葉自動発注書')))))))));
+    const fmtLabel = isHaibukiya ? '灰吹屋 発注書' : (isNationalAzabu ? 'ナショナル麻布 発注書' : (isTsukiji ? '築地産直ファーム 発注書' : (isProps ? 'プロップスジャパン 注文書' : (isFusui ? '風水プロジェクト 発注書' : (isNanohana ? 'なのはな生協 発注書' : (isGreenworld ? 'グリーンワールド 発注書' : (isRosen ? '相鉄ローゼン 発注リスト' : (isWorldDelica ? 'ワールドデリカ 発注書' : '千葉自動発注書'))))))));
     statusEl.textContent = `${rows.length} rows × ${ncols} cols · ${itemCount} 品目 · ${fmtLabel}`;
   }
 }
@@ -3538,7 +3402,6 @@ async function initTodayOrderView() {
       const isNanohana = _todayOrderCurrentFormat === 'nanohana';
       const isFusui = _todayOrderCurrentFormat === 'fusui';
       const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
-      const isSantoku = _todayOrderCurrentFormat === 'santoku';
       const collected = [];
       let validationError = '';
       let errorFocusEl = null;
@@ -3783,22 +3646,6 @@ async function initTodayOrderView() {
             if (!hasAny) continue;
             if (!name) { nameInp?.classList.add('today-input-error'); validationError = `${idx + 1} 行目: 商品名を入力してください`; errorFocusEl = nameInp; break; }
             collected.push({ category: '', cells: [dateVal, name, qtyVal, unitVal, noteVal] });
-          } else if (isSantoku) {
-            const origin = (tr.querySelector('.today-m-origin')?.value || '').trim();
-            const spec   = (tr.querySelector('.today-m-spec')?.value || '').trim();
-            const dayInps = Array.from(tr.querySelectorAll('.today-m-day'));
-            const daysRaw = dayInps.map(inp => (inp.value || '').trim());
-            const hasAny = Boolean(name || origin || spec || daysRaw.some(Boolean));
-            if (!hasAny) continue;
-            if (!name) { nameInp?.classList.add('today-input-error'); validationError = `${idx + 1} 行目: 商品名を入力してください`; errorFocusEl = nameInp; break; }
-            const normalizedDays = [];
-            for (let d = 0; d < 6; d++) {
-              const rawD = (daysRaw[d] || '').normalize('NFKC').trim();
-              normalizedDays.push(rawD);
-            }
-            const totalVal = normalizedDays.reduce((s, v) => s + (parseFloat(v) || 0), 0);
-            const totalStr = totalVal > 0 ? String(totalVal) : '';
-            collected.push({ category: '', cells: [name, origin, spec, ...normalizedDays, totalStr] });
           } else if (_todayOrderCurrentFormat === 'josoSeikyo') {
             const ocr   = (tr.querySelector('.today-m-ocr')?.value || '').trim();
             const spec  = (tr.querySelector('.today-m-spec')?.value || '').trim();
@@ -6670,14 +6517,14 @@ function _clientCode(client) {
 
 /**
  * Per-client OCR/発注書 profile (mirrors backend/client_ocr.py).
- * haibukiya_layout | wald | santoku | joso | chiba_gunma | generic | ''
+ * haibukiya_layout | wald | joso | chiba_gunma | generic | ''
  */
 function _clientOcrProfile(client) {
   const code = _clientCode(client);
   if (!code) return '';
   if (code === 'haibukiya' || code === 'national' || code === 'national_azabu') return 'haibukiya_layout';
   if (code === 'wald_delica' || code === 'worlddelica') return 'wald';
-  if (code === 'santoku') return 'santoku';
+
   if (code === 'rosen') return 'rosen';
   if (code === 'joso' || code === 'jososeikyo') return 'joso';
   if (code === 'chiba santoku' || code === 'chiba_santoku' || /^chiba[_-]?gunma$/.test(code)) return 'chiba_gunma';
@@ -6689,10 +6536,6 @@ function _isHaibukiyaClient(client) {
   return _clientOcrProfile(client) === 'haibukiya_layout';
 }
 
-/** 三徳 only — exact code=santoku. */
-function _isSantokuClient(client) {
-  return _clientOcrProfile(client) === 'santoku';
-}
 
 /** ローゼン only — exact code=rosen. */
 function _isRosenClient(client) {
@@ -6931,7 +6774,7 @@ function _alignRowsToWaldColumns(headers, bodyRows) {
 function _buildClientExtractedSheet(sheets, client) {
   if (!client) return null;
   const cols = _parseClientHeadingCols(client);
-  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isSantokuClient(client) && !_isRosenClient(client)) return null;
+  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isRosenClient(client)) return null;
 
   const mainSheet = sheets.find(s => s.name !== 'Full Text') || sheets[0];
   if (!mainSheet || !mainSheet.rows || mainSheet.rows.length < 2) return null;
@@ -7017,35 +6860,6 @@ function _buildClientExtractedSheet(sheets, client) {
       }
     }
     // Do not fall through to the fixed-column remapper — that drops date qty.
-    return null;
-  }
-
-  // 三徳: clone OCR sheet as-is (商品名/産地/規格/dates/総計). Keep every
-  // cell including "0" — never drop rows for empty dates or skip tokens.
-  if (_isSantokuClient(client)) {
-    const sanSheet = sheets.find(s => s && String(s.name || '') === '三徳 OCR')
-      || sheets.find(s => s && String(s.name || '').includes('三徳'))
-      || mainSheet;
-    const sanRows = sanSheet?.rows;
-    if (Array.isArray(sanRows) && sanRows.length > 1) {
-      const hdrIdx = (sanSheet.hasHeader && sanSheet.headerIdx >= 0) ? sanSheet.headerIdx : 0;
-      const hdr = (sanRows[hdrIdx] || []).map(c => String(c ?? ''));
-      const body = sanRows
-        .filter((_, ri) => ri !== hdrIdx)
-        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
-        .filter(r => r.some(v => String(v).trim()));
-      if (body.length) {
-        return {
-          name: (client.name_ja || client.code || '') + ' 発注書',
-          rows: [hdr, ...body],
-          hasHeader: true,
-          headerIdx: 0,
-          customHeaders: [],
-          clientHeaders: hdr.slice(),
-          clientHeadingId: client.id != null ? client.id : null,
-        };
-      }
-    }
     return null;
   }
 
@@ -8794,9 +8608,6 @@ function renderResults(res, opts = {}) {
   const waldSheet = _isWaldClient(activeClient)
     ? customSheets.find(s => s && s.name === 'ワルドデリカ OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
-  const sanSheet = _isSantokuClient(activeClient)
-    ? customSheets.find(s => s && s.name === '三徳 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
-    : null;
   const rosenSheet = _isRosenClient(activeClient)
     ? customSheets.find(s => s && s.name === 'ローゼン OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
@@ -8809,14 +8620,6 @@ function renderResults(res, opts = {}) {
     const wBody = waldSheet.rows.slice(wIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
       esc(waldSheet.name || 'ワルドデリカ'), wHeaders, wBody, true
-    );
-  } else if (sanSheet) {
-    // Keep ALL columns/cells (incl. 0) — do not apply empty-date / skip-token filters.
-    const sIdx = sanSheet.headerIdx >= 0 ? sanSheet.headerIdx : 0;
-    const sHeaders = (sanSheet.rows[sIdx] || []).map(c => String(c ?? ''));
-    const sBody = sanSheet.rows.slice(sIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
-    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
-      esc(sanSheet.name || '三徳'), sHeaders, sBody, true
     );
   } else if (rosenSheet) {
     // Keep sparse blank day qty — do not shift cols via generic remapper.

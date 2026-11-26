@@ -733,8 +733,6 @@ TODAY_ROSEN_JSON = RESULT_DIR / "today_order_rosen.json"
 TODAY_ROSEN_XLSX = FRONTEND_DIR / "static" / "rosen_order.xlsx"
 TODAY_WORLDDELICA_JSON = RESULT_DIR / "today_order_worlddelica.json"
 TODAY_WORLDDELICA_XLSX = FRONTEND_DIR / "static" / "worlddelica_order.xlsx"
-TODAY_SANTOKU_JSON = RESULT_DIR / "today_order_santoku.json"
-TODAY_SANTOKU_XLSX = FRONTEND_DIR / "static" / "santoku_order.xlsx"
 TODAY_JOSO_JSON = RESULT_DIR / "today_order_joso.json"
 TODAY_JOSO_XLSX = FRONTEND_DIR / "static" / "joso_order.xlsx"
 _TODAY_ORDER_COLS = 8
@@ -747,7 +745,6 @@ _TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
 _TODAY_ROSEN_COLS = 13
 _TODAY_WORLDDELICA_COLS = 5
-_TODAY_SANTOKU_COLS = 11  # 商品名/産地/規格 + 7 dates + 総計
 _TODAY_JOSO_COLS = 8
 _TODAY_VALID_UNITS = (
     "cs", "p", "kg", "g", "束", "袋", "箱", "本", "個",
@@ -775,8 +772,6 @@ def _get_today_format_cfg(fmt: str) -> tuple[str, int, Path, Path]:
         return "rosen", _TODAY_ROSEN_COLS, TODAY_ROSEN_JSON, TODAY_ROSEN_XLSX
     if key in ("worlddelica", "ワールドデリカ", "株式会社ワールドデリカ"):
         return "worlddelica", _TODAY_WORLDDELICA_COLS, TODAY_WORLDDELICA_JSON, TODAY_WORLDDELICA_XLSX
-    if key in ("santoku", "三徳", "株式会社三徳"):
-        return "santoku", _TODAY_SANTOKU_COLS, TODAY_SANTOKU_JSON, TODAY_SANTOKU_XLSX
     if key in ("josoSeikyo", "常総生協", "joso"):
         return "josoSeikyo", _TODAY_JOSO_COLS, TODAY_JOSO_JSON, TODAY_JOSO_XLSX
     if key == "chiba":
@@ -1023,32 +1018,6 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
             rows.append({"type": "data", "cells": [""] * _TODAY_WORLDDELICA_COLS})
         return rows
 
-    if fmt == "santoku":
-        # Sample week matches printed sheet: 11/02 … 11/08 (7 days) + 総計.
-        _start = _date(2026, 11, 2)
-        _day_cols = 7
-        _day_labels = [
-            (_start + _timedelta(days=i)).strftime("%m/%d")
-            for i in range(_day_cols)
-        ]
-        _empty_days = [""] * _day_cols
-        rows = [
-            {"type": "title",  "cells": ["発注書　株式会社三徳"] + [""] * (_TODAY_SANTOKU_COLS - 1)},
-            {"type": "meta",   "cells": ["宛先：株式会社ベジコープ 御中　／　発注者：㈱三徳 中小原"] + [""] * (_TODAY_SANTOKU_COLS - 1)},
-            {"type": "meta",   "cells": [f"対象期間：{_start.year}年{_start.month}月{_start.day}日〜"] + [""] * (_TODAY_SANTOKU_COLS - 1)},
-            {"type": "spacer", "cells": [""] * _TODAY_SANTOKU_COLS},
-            {"type": "header", "cells": ["商品名", "産地", "規格"] + _day_labels + ["総計"]},
-            {"type": "item",   "cells": ["ベジコープ 小松菜", "千葉・茨城", "200g"] + _empty_days + [""]},
-            {"type": "item",   "cells": ["ベジコープ　ベビーリーフ", "千葉", "４０ｇ"] + ["1", "0", "0", "1", "0", "0", "0"] + ["2"]},
-            {"type": "item",   "cells": ["ベジコープ グリーンリーフ", "千葉・群馬", "L"] + _empty_days + [""]},
-            {"type": "item",   "cells": ["ベジコープ サニーレタス", "千葉・群馬", "L"] + _empty_days + [""]},
-            {"type": "spacer", "cells": [""] * _TODAY_SANTOKU_COLS},
-            {"type": "note",   "cells": [f"※ いつもお世話になっております。{_start.month}/{_start.day}〜の発注書です。宜しくお願いします。"] + [""] * (_TODAY_SANTOKU_COLS - 1)},
-        ]
-        for _ in range(4):
-            rows.append({"type": "data", "cells": [""] * _TODAY_SANTOKU_COLS})
-        return rows
-
     if fmt == "josoSeikyo":
         _nc = _TODAY_JOSO_COLS
         rows = [
@@ -1182,14 +1151,6 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
             ws.column_dimensions[col_letter].width = width
     elif fmt == "worlddelica":
         col_widths = {"A": 10.0, "B": 36.0, "C": 8.0, "D": 8.0, "E": 24.0}
-        for col_letter, width in col_widths.items():
-            ws.column_dimensions[col_letter].width = width
-    elif fmt == "santoku":
-        col_widths = {
-            "A": 36.0, "B": 12.0, "C": 10.0,
-            "D": 8.0, "E": 8.0, "F": 8.0, "G": 8.0, "H": 8.0, "I": 8.0, "J": 8.0,
-            "K": 8.0,
-        }
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "josoSeikyo":
@@ -1418,7 +1379,6 @@ _DEFAULT_FORMAT_LIST: list[dict] = [
     {"key": "greenworld",     "label": "グリーンワールド株式会社",          "tab": "グリーンワールド 発注書"},
     {"key": "rosen",          "label": "株式会社相鉄ローゼン",              "tab": "ローゼン 発注リスト"},
     {"key": "worlddelica",    "label": "株式会社ワールドデリカ",            "tab": "ワールドデリカ 発注書"},
-    {"key": "santoku",        "label": "株式会社三徳",                      "tab": "三徳 発注書"},
     {"key": "josoSeikyo",     "label": "常総生協",                          "tab": "常総生協"},
 ]
 _FORMATS_CFG_PATH: Path = RESULT_DIR / "formats_config.json"
@@ -1449,7 +1409,6 @@ _PRODUCT_BASE_COLS: dict = {
     "greenworld": 7,
     "rosen": 5,
     "worlddelica": 5,
-    "santoku": 3,
     "josoSeikyo": 7,
 }
 
@@ -1463,7 +1422,7 @@ _JP_WDAYS: list[str] = ['月', '火', '水', '木', '金', '土', '日']  # 0=Mo
 # How many header cells are date-related per format
 _DATE_COL_COUNT: dict[str, int] = {
     "chiba": 6, "haibukiya": 12, "tsukiji": 6, "national_azabu": 12,
-    "props_japan": 6, "rosen": 7, "santoku": 7,
+    "props_japan": 6, "rosen": 7,
 }
 
 
@@ -1477,12 +1436,12 @@ def _generate_date_cols(fmt: str, start: _date) -> list[str]:
         cols: list[str] = []
         for i in range(6):
             d = start + _timedelta(days=i)
-            cols.append(f"{d.month}/{d.day}\n{_JP_WDAYS[d.weekday()]}")
+            cols.append(f"{d.month:02d}/{d.day:02d}\n{_JP_WDAYS[d.weekday()]}")
             cols.append("変更")
         return cols
     n = _DATE_COL_COUNT.get(fmt, 6)
     return [
-        f"{(start + _timedelta(days=i)).month}/{(start + _timedelta(days=i)).day}"
+        f"{(start + _timedelta(days=i)).month:02d}/{(start + _timedelta(days=i)).day:02d}"
         f"\n{_JP_WDAYS[(start + _timedelta(days=i)).weekday()]}"
         for i in range(n)
     ]
@@ -1784,7 +1743,6 @@ def _enrich_client_row(row: dict) -> dict:
     out["ocr_profile_label"] = {
         "haibukiya_layout": "専用OCR（灰吹屋レイアウト）",
         "wald": "専用OCR（ワルドデリカ）",
-        "santoku": "専用OCR（三徳）",
         "rosen": "専用OCR（ローゼン）",
         "joso": "専用OCR（常総）",
         "chiba_gunma": "専用OCR（千葉_群馬）",

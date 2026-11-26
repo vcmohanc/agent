@@ -67,12 +67,6 @@ CLIENTS_SEED = [
         "keywords": "灰吹屋,haibukiya",
     },
     {
-        "code": "santoku",
-        "name_ja": "三徳",
-        "name_en": "Santoku",
-        "keywords": "三徳,santoku",
-    },
-    {
         "code": "sanchoku",
         "name_ja": "産直",
         "name_en": "Sanchoku",
@@ -1014,32 +1008,6 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
-    # 三徳: prefer dedicated sheet (商品名/産地/規格/dates/総計) over generic aligner.
-    san_rows = result.get("santoku_extracted_rows")
-    if isinstance(san_rows, list) and san_rows and _client_is_santoku(client_pub):
-        result["paddle_extracted_rows"] = san_rows
-        san_cols = list(san_rows[0].keys())
-        for tbl in result.get("tables") or []:
-            if isinstance(tbl, dict):
-                tbl["client_extracted_rows"] = san_rows
-                tbl["client_headers"] = san_cols
-                tbl["client_header_found_at"] = 0
-        custom_sheets = result.get("custom_sheets")
-        if isinstance(custom_sheets, list):
-            for sheet in custom_sheets:
-                if not isinstance(sheet, dict):
-                    continue
-                if "三徳" not in str(sheet.get("name") or ""):
-                    continue
-                rows = sheet.get("rows")
-                if isinstance(rows, list) and rows:
-                    sheet_cols = [str(c) for c in (rows[0] or [])]
-                    if sheet_cols:
-                        sheet["clientHeaders"] = sheet_cols
-                        sheet["clientHeadingId"] = client_pub["id"]
-                        sheet["hasHeader"] = True
-                        sheet["headerIdx"] = 0
-
     # ローゼン: 商品コード|商品名|規格|数量|単価|dates (JAN split; 特売/金額 skipped).
     rosen_rows = result.get("rosen_extracted_rows")
     if isinstance(rosen_rows, list) and rosen_rows and _client_is_rosen(client_pub):
@@ -1073,12 +1041,6 @@ def _client_is_rosen(client: Optional[dict]) -> bool:
     """ローゼン only — exact code."""
     from backend.client_ocr import client_ocr_profile
     return client_ocr_profile(client) == "rosen"
-
-
-def _client_is_santoku(client: Optional[dict]) -> bool:
-    """三徳 only — exact code."""
-    from backend.client_ocr import client_ocr_profile
-    return client_ocr_profile(client) == "santoku"
 
 
 def _client_is_haibukiya(client: Optional[dict]) -> bool:
@@ -1855,17 +1817,6 @@ def _migrate():
              WHERE code = 'chiba santoku'
                 OR name_ja LIKE '%千葉_群馬週間発注書%'
                 OR name_ja LIKE '%千葉・群馬週間発注書%'
-            """
-        )
-        # 三徳: fixed left cols + 総計; date headers come from each sheet's OCR week.
-        # Clear any Chiba skip_patterns that may have been applied by mistake.
-        cur.execute(
-            """
-            UPDATE ocr_clients
-               SET header_row = 1,
-                   heading_columns = '商品名, 産地, 規格, 総計',
-                   skip_patterns = NULL
-             WHERE code = 'santoku'
             """
         )
         # ローゼン: split JAN/name; map 入り数→規格, 総数→数量, 原価→単価 (+ dates).
