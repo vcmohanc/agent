@@ -1044,42 +1044,21 @@ def apply_client_ocr_formatting(
 
 
 def _client_is_santoku(client: Optional[dict]) -> bool:
-    """三徳 only — not 千葉_群馬 / chiba santoku."""
-    if not isinstance(client, dict):
-        return False
-    code = str(client.get("code") or "").lower().strip()
-    if code in ("chiba santoku", "chiba_santoku", "chiba-gunma", "chiba_gunma"):
-        return False
-    if code == "santoku":
-        return True
-    blob = " ".join(str(client.get(k) or "") for k in ("code", "name", "name_ja", "name_en"))
-    if re.search(r"千葉[_・\s]?群馬", blob):
-        return False
-    return "三徳" in blob
+    """三徳 only — exact code."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "santoku"
 
 
 def _client_is_haibukiya(client: Optional[dict]) -> bool:
-    """灰吹屋 layout — also used by ナショナル麻布 (same date/変更 columns)."""
-    if not isinstance(client, dict):
-        return False
-    code = str(client.get("code") or "").lower()
-    if code in ("national", "national_azabu", "haibukiya"):
-        return True
-    blob = " ".join(
-        str(client.get(k) or "")
-        for k in ("code", "name", "name_ja", "name_en")
-    ).lower()
-    return any(k in blob for k in ("haibukiya", "灰吹屋", "ナショナル"))
+    """灰吹屋 layout — haibukiya + national (exact codes)."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "haibukiya_layout"
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
-    if not isinstance(client, dict):
-        return False
-    blob = " ".join(
-        str(client.get(k) or "")
-        for k in ("code", "name", "name_ja", "name_en")
-    ).lower()
-    return any(k in blob for k in ("wald", "ワルド", "ワールドデリカ", "worlddelica"))
+    """wald_delica only — never greenwald."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "wald"
 
 
 # ---------------------------------------------------------------------------

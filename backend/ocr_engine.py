@@ -506,16 +506,7 @@ def process_image(file_path: str, engines: str = "all", client_data: Optional[di
     output["_wald_image"] = file_path
     output["processing_time_s"] = round(time.time() - t0, 2)
 
-    # 常総生協 column extraction — triggered by client config or auto-detected from text
-    full_ocr_text = output.get("fused_text", "") + output.get("paddle", {}).get("full_text", "")
-    if _is_joso_client(client_data) or _is_joso_text(full_ocr_text):
-        joso_sheet = _extract_joso_columns(output)
-        if joso_sheet:
-            output.setdefault("custom_sheets", []).insert(0, joso_sheet)
-
-    _attach_wald_delica_sheet(output, client_data)
-    _attach_santoku_sheet(output, client_data)
-    _attach_haibukiya_sheet(output, client_data)
+    _attach_client_specific_sheets(output, client_data)
     output.pop("_wald_image", None)
 
     return output
@@ -669,16 +660,8 @@ def process_pdf(file_path: str, engines: str = "all", client_data: Optional[dict
     output["processing_time_s"] = round(time.time() - t0, 2)
 
     # --- Client-aware structured extraction (same logic as process_image) ---
-    full_ocr_text = output.get("fused_text", "") + output.get("paddle", {}).get("full_text", "")
-    if _is_joso_client(client_data) or _is_joso_text(full_ocr_text):
-        joso_sheet = _extract_joso_columns(output)
-        if joso_sheet:
-            output.setdefault("custom_sheets", []).insert(0, joso_sheet)
-
     output["_hai_pdf"] = file_path
-    _attach_wald_delica_sheet(output, client_data)
-    _attach_santoku_sheet(output, client_data)
-    _attach_haibukiya_sheet(output, client_data)
+    _attach_client_specific_sheets(output, client_data)
     output.pop("_hai_pdf", None)
     kept_image = output.pop("_wald_image", None)
     if kept_image and os.path.basename(str(kept_image)).startswith("wald_"):
@@ -849,18 +832,67 @@ _JOSO_COL_KEYWORDS = ["ocr", "商品名", "規格", "納品数", "単価", "入�
 _JOSO_TARGET_HEADERS = ["OCR No.", "商品名", "規格", "納品数", "単価", "入数", "発注数"]
 
 
+def _client_code(client_data: Optional[dict]) -> str:
+    from backend.client_ocr import normalize_client_code
+    return normalize_client_code(client_data)
+
+
+def _client_profile(client_data: Optional[dict]) -> str:
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client_data)
+
+
 def _is_joso_client(client_data: Optional[dict]) -> bool:
-    if not isinstance(client_data, dict):
-        return False
-    code = str(client_data.get("code") or "").lower()
-    name = str(client_data.get("name") or client_data.get("name_ja") or "").lower()
-    return any(k in code or k in name for k in ("joso", "常総", "joseoseikyo"))
+    return _client_profile(client_data) == "joso"
 
 
 def _is_joso_text(text: str) -> bool:
     """Return True when text contains enough 常総 order-sheet column keywords."""
     t = text.lower()
     return sum(1 for kw in _JOSO_COL_KEYWORDS if kw in t) >= 4
+
+
+def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) -> None:
+    """
+    Route custom OCR extractors by exact client code.
+    When a client is selected, only that client's profile runs — no cross-bleed.
+    Unassigned scans may use text heuristics (legacy).
+    """
+    profile = _client_profile(client_data)
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+
+    if profile == "joso":
+        joso_sheet = _extract_joso_columns(output)
+        if joso_sheet:
+            output.setdefault("custom_sheets", []).insert(0, joso_sheet)
+        return
+    if profile == "wald":
+        _attach_wald_delica_sheet(output, client_data)
+        return
+    if profile == "santoku":
+        _attach_santoku_sheet(output, client_data)
+        return
+    if profile == "haibukiya_layout":
+        _attach_haibukiya_sheet(output, client_data)
+        return
+    if profile == "generic":
+        # Selected generic client: never invent a special layout.
+        return
+
+    # No client code selected — legacy text auto-detect (at most one path).
+    if _is_joso_text(text):
+        joso_sheet = _extract_joso_columns(output)
+        if joso_sheet:
+            output.setdefault("custom_sheets", []).insert(0, joso_sheet)
+            return
+    if _should_extract_wald(None, text):
+        _attach_wald_delica_sheet(output, None)
+        return
+    if _should_extract_santoku(None, text):
+        _attach_santoku_sheet(output, None)
+        return
+    if _should_extract_haibukiya(None, text):
+        _attach_haibukiya_sheet(output, None)
 
 
 def _group_paddle_lines_by_row(lines: list, y_tolerance: int = 15) -> list:
@@ -981,18 +1013,13 @@ _WALD_UNITS = {"箱", "パック", "袋", "pc", "cs", "ケース", "個", "本",
 
 
 def _is_wald_client(client_data: Optional[dict]) -> bool:
-    if not isinstance(client_data, dict):
-        return False
-    blob = " ".join(
-        str(client_data.get(k) or "")
-        for k in ("code", "name", "name_ja", "name_en")
-    ).lower()
-    return any(k in blob for k in ("wald", "ワルド", "ワールドデリカ", "worlddelica"))
+    """wald_delica only — never greenwald (substring 'wald' used to bleed)."""
+    return _client_profile(client_data) == "wald"
 
 
 def _should_extract_wald(client_data: Optional[dict], text: str) -> bool:
-    """Run only for this client, or for an unassigned scan of this form."""
-    if isinstance(client_data, dict) and client_data:
+    """Run only for wald_delica, or for an unassigned scan of this form."""
+    if _client_code(client_data):
         return _is_wald_client(client_data)
     t = text or ""
     if any(k in t.lower() for k in ("ワルドデリカ", "ワールドデリカ", "wald delica", "walddelica", "worlddelica")):
@@ -1628,20 +1655,12 @@ _HAI_WEEKDAYS = "月火水木金土日"
 
 
 def _is_haibukiya_client(client_data: Optional[dict]) -> bool:
-    if not isinstance(client_data, dict):
-        return False
-    code = str(client_data.get("code") or "").lower()
-    if code in ("national", "national_azabu"):
-        return True
-    blob = " ".join(
-        str(client_data.get(k) or "")
-        for k in ("code", "name", "name_ja", "name_en")
-    ).lower()
-    return any(k in blob for k in ("haibukiya", "灰吹屋", "ナショナル麻布"))
+    """灰吹屋 layout profile — haibukiya + national only (exact codes)."""
+    return _client_profile(client_data) == "haibukiya_layout"
 
 
 def _should_extract_haibukiya(client_data: Optional[dict], text: str) -> bool:
-    if isinstance(client_data, dict) and client_data:
+    if _client_code(client_data):
         return _is_haibukiya_client(client_data)
     t = text or ""
     return "灰吹屋" in t or ("品目" in t and "JAN" in t.upper() and "栽培" in t)
@@ -2313,24 +2332,14 @@ _SAN_FIXED = ["商品名", "産地", "規格"]
 
 
 def _is_santoku_client(client_data: Optional[dict]) -> bool:
-    """True for 三徳 only — not 千葉_群馬 / chiba santoku."""
-    if not client_data:
-        return False
-    code = str(client_data.get("code") or "").lower().strip()
-    if code in ("chiba santoku", "chiba_santoku", "chiba-gunma", "chiba_gunma"):
-        return False
-    if code == "santoku":
-        return True
-    blob = " ".join(str(client_data.get(k) or "") for k in ("code", "name_ja", "name_en"))
-    if re.search(r"千葉[_・\s]?群馬", blob):
-        return False
-    return "三徳" in blob
+    """True for code=santoku only — not 千葉_群馬 / chiba santoku / others."""
+    return _client_profile(client_data) == "santoku"
 
 
 def _should_extract_santoku(client_data: Optional[dict], text: str) -> bool:
-    if _is_santoku_client(client_data):
-        return True
-    # Text-only fallback: require 三徳, not merely "santoku" (avoids chiba_santoku filenames).
+    if _client_code(client_data):
+        return _is_santoku_client(client_data)
+    # Unassigned scan fallback: require 三徳 glyph, not the english code.
     return "三徳" in (text or "")
 
 
@@ -2515,12 +2524,9 @@ def _attach_haibukiya_sheet(output: dict, client_data: Optional[dict]) -> None:
         sheet = _extract_haibukiya_rows(lines, image_path, pdf_path=pdf_path)
     if not sheet:
         return
-    # Use client-specific sheet name when the document belongs to ナショナル麻布
-    code = str((client_data or {}).get("code") or "").lower()
-    is_national = code in ("national", "national_azabu") or "ナショナル麻布" in " ".join(
-        str((client_data or {}).get(k) or "") for k in ("name_ja", "name_en")
-    )
-    if is_national:
+    # Sheet name follows exact client code (national vs haibukiya).
+    code = _client_code(client_data)
+    if code in ("national", "national_azabu"):
         sheet["name"] = "ナショナル麻布 OCR"
     output.setdefault("custom_sheets", []).insert(0, sheet)
     headers = sheet["rows"][0]

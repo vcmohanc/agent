@@ -6606,29 +6606,43 @@ function _buildDocTable(sheet) {
   return html;
 }
 
+/** Exact client code from UI dropdown / DB — preferred over fuzzy name matching. */
+function _clientCode(client) {
+  return String(client?.code || '').toLowerCase().trim();
+}
+
+/**
+ * Per-client OCR/発注書 profile (mirrors backend/client_ocr.py).
+ * haibukiya_layout | wald | santoku | joso | chiba_gunma | generic | ''
+ */
+function _clientOcrProfile(client) {
+  const code = _clientCode(client);
+  if (!code) return '';
+  if (code === 'haibukiya' || code === 'national' || code === 'national_azabu') return 'haibukiya_layout';
+  if (code === 'wald_delica' || code === 'worlddelica') return 'wald';
+  if (code === 'santoku') return 'santoku';
+  if (code === 'joso' || code === 'jososeikyo') return 'joso';
+  if (code === 'chiba santoku' || code === 'chiba_santoku' || /^chiba[_-]?gunma$/.test(code)) return 'chiba_gunma';
+  return 'generic';
+}
+
 function _isHaibukiyaClient(client) {
-  // ナショナル麻布 uses the same 品目…備考 + date/変更 layout as 灰吹屋.
-  const code = String(client?.code || '').toLowerCase();
-  if (code === 'national' || code === 'national_azabu') return true;
-  const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
-  return /haibukiya|灰吹屋|ナショナル/.test(blob);
+  // ナショナル麻布 shares 灰吹屋 layout — exact codes only.
+  return _clientOcrProfile(client) === 'haibukiya_layout';
 }
 
-/** 三徳 only — not 千葉_群馬 / chiba santoku. */
+/** 三徳 only — exact code=santoku. */
 function _isSantokuClient(client) {
-  if (!client) return false;
-  const code = String(client.code || '').toLowerCase().trim();
-  if (code === 'chiba santoku' || code === 'chiba_santoku' || /chiba[_-]?gunma/.test(code)) return false;
-  if (code === 'santoku') return true;
-  const blob = `${client.code || ''} ${client.name_ja || ''} ${client.name_en || ''}`;
-  if (/千葉[_・\s]?群馬/.test(blob)) return false;
-  return /三徳/.test(blob);
+  return _clientOcrProfile(client) === 'santoku';
 }
 
-/** 千葉_群馬週間発注書 (code: chiba santoku) — 区分/産地/品目/単位 + Mon–Sat. */
+/** 千葉_群馬週間発注書 — exact code / name; never plain santoku. */
 function _isChibaGunmaWeeklyClient(client) {
   if (!client) return false;
+  if (_clientOcrProfile(client) === 'chiba_gunma') return true;
+  // Name-only fallback when a manually created client lacks the code.
   const blob = `${client.code || ''} ${client.name_ja || ''} ${client.name_en || ''}`;
+  if (/^santoku$/i.test(String(client.code || '').trim())) return false;
   return /千葉[_・\s]?群馬|chiba\s*santoku|chiba[_.\s-]?gunma/i.test(blob);
 }
 
@@ -6790,8 +6804,8 @@ function _haiCleanCell(header, value) {
 }
 
 function _isWaldClient(client) {
-  const blob = `${client?.code || ''} ${client?.name_ja || ''} ${client?.name_en || ''}`.toLowerCase();
-  return /wald|ワルド|ワールドデリカ|worlddelica/.test(blob);
+  // Exact wald_delica only — never greenwald (old /wald/ regex bled).
+  return _clientOcrProfile(client) === 'wald';
 }
 
 
@@ -8675,13 +8689,14 @@ function renderResults(res, opts = {}) {
     ? res.custom_sheets.filter(s => s && s.name !== 'Full Text' && Array.isArray(s.rows) && s.rows.length > 0)
     : [];
 
-  const waldSheet = (_isWaldClient(activeClient) || Array.isArray(res.wald_extracted_rows))
+  // Prefer exact client profile — do not show another client's extracted sheet.
+  const waldSheet = _isWaldClient(activeClient)
     ? customSheets.find(s => s && s.name === 'ワルドデリカ OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
-  const sanSheet = (_isSantokuClient(activeClient) || Array.isArray(res.santoku_extracted_rows))
+  const sanSheet = _isSantokuClient(activeClient)
     ? customSheets.find(s => s && s.name === '三徳 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
-  const haiSheet = (_isHaibukiyaClient(activeClient) || Array.isArray(res.haibukiya_extracted_rows))
+  const haiSheet = _isHaibukiyaClient(activeClient)
     ? customSheets.find(s => s && /^(灰吹屋 OCR|ナショナル麻布 OCR)$/.test(String(s.name || '')) && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
   if (waldSheet) {
