@@ -1785,6 +1785,7 @@ def _enrich_client_row(row: dict) -> dict:
         "haibukiya_layout": "専用OCR（灰吹屋レイアウト）",
         "wald": "専用OCR（ワルドデリカ）",
         "santoku": "専用OCR（三徳）",
+        "rosen": "専用OCR（ローゼン）",
         "joso": "専用OCR（常総）",
         "chiba_gunma": "専用OCR（千葉_群馬）",
         "generic": "汎用（見出し/スキップ設定）",

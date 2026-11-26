@@ -1040,7 +1040,39 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
+    # ローゼン: 商品コード|商品名|規格|数量|単価|金額|dates (JAN split from name).
+    rosen_rows = result.get("rosen_extracted_rows")
+    if isinstance(rosen_rows, list) and rosen_rows and _client_is_rosen(client_pub):
+        result["paddle_extracted_rows"] = rosen_rows
+        rosen_cols = list(rosen_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = rosen_rows
+                tbl["client_headers"] = rosen_cols
+                tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                if "ローゼン" not in str(sheet.get("name") or ""):
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
+
     return result
+
+
+def _client_is_rosen(client: Optional[dict]) -> bool:
+    """ローゼン only — exact code."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "rosen"
 
 
 def _client_is_santoku(client: Optional[dict]) -> bool:
@@ -1834,6 +1866,16 @@ def _migrate():
                    heading_columns = '商品名, 産地, 規格, 総計',
                    skip_patterns = NULL
              WHERE code = 'santoku'
+            """
+        )
+        # ローゼン: split JAN/name; map 入り数→規格, 総数→数量, 原価→単価 (+ dates from OCR).
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額',
+                   skip_patterns = NULL
+             WHERE code = 'rosen'
             """
         )
         _seed_clients(cur)

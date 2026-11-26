@@ -72,6 +72,7 @@ function _clientOcrProfileLabel(clientOrCode) {
     haibukiya_layout: '専用OCR（灰吹屋レイアウト）',
     wald: '専用OCR（ワルドデリカ）',
     santoku: '専用OCR（三徳）',
+    rosen: '専用OCR（ローゼン）',
     joso: '専用OCR（常総）',
     chiba_gunma: '専用OCR（千葉_群馬）',
     generic: '汎用（見出し/スキップ設定）',
@@ -6677,6 +6678,7 @@ function _clientOcrProfile(client) {
   if (code === 'haibukiya' || code === 'national' || code === 'national_azabu') return 'haibukiya_layout';
   if (code === 'wald_delica' || code === 'worlddelica') return 'wald';
   if (code === 'santoku') return 'santoku';
+  if (code === 'rosen') return 'rosen';
   if (code === 'joso' || code === 'jososeikyo') return 'joso';
   if (code === 'chiba santoku' || code === 'chiba_santoku' || /^chiba[_-]?gunma$/.test(code)) return 'chiba_gunma';
   return 'generic';
@@ -6690,6 +6692,11 @@ function _isHaibukiyaClient(client) {
 /** 三徳 only — exact code=santoku. */
 function _isSantokuClient(client) {
   return _clientOcrProfile(client) === 'santoku';
+}
+
+/** ローゼン only — exact code=rosen. */
+function _isRosenClient(client) {
+  return _clientOcrProfile(client) === 'rosen';
 }
 
 /** 千葉_群馬週間発注書 — exact code / name; never plain santoku. */
@@ -6924,7 +6931,7 @@ function _alignRowsToWaldColumns(headers, bodyRows) {
 function _buildClientExtractedSheet(sheets, client) {
   if (!client) return null;
   const cols = _parseClientHeadingCols(client);
-  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isSantokuClient(client)) return null;
+  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isSantokuClient(client) && !_isRosenClient(client)) return null;
 
   const mainSheet = sheets.find(s => s.name !== 'Full Text') || sheets[0];
   if (!mainSheet || !mainSheet.rows || mainSheet.rows.length < 2) return null;
@@ -7024,6 +7031,35 @@ function _buildClientExtractedSheet(sheets, client) {
       const hdrIdx = (sanSheet.hasHeader && sanSheet.headerIdx >= 0) ? sanSheet.headerIdx : 0;
       const hdr = (sanRows[hdrIdx] || []).map(c => String(c ?? ''));
       const body = sanRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
+        .filter(r => r.some(v => String(v).trim()));
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
+    return null;
+  }
+
+  // ローゼン: clone OCR sheet (商品コード|商品名|規格|数量|単価|金額|dates).
+  // Keep sparse blank day cells — do not remap through generic heading aligner.
+  if (_isRosenClient(client)) {
+    const rosenSheet = sheets.find(s => s && String(s.name || '') === 'ローゼン OCR')
+      || sheets.find(s => s && String(s.name || '').includes('ローゼン'))
+      || mainSheet;
+    const rosenRows = rosenSheet?.rows;
+    if (Array.isArray(rosenRows) && rosenRows.length > 1) {
+      const hdrIdx = (rosenSheet.hasHeader && rosenSheet.headerIdx >= 0) ? rosenSheet.headerIdx : 0;
+      const hdr = (rosenRows[hdrIdx] || []).map(c => String(c ?? ''));
+      const body = rosenRows
         .filter((_, ri) => ri !== hdrIdx)
         .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
         .filter(r => r.some(v => String(v).trim()));
@@ -8752,6 +8788,9 @@ function renderResults(res, opts = {}) {
   const sanSheet = _isSantokuClient(activeClient)
     ? customSheets.find(s => s && s.name === '三徳 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
+  const rosenSheet = _isRosenClient(activeClient)
+    ? customSheets.find(s => s && s.name === 'ローゼン OCR' && Array.isArray(s.rows) && s.rows.length > 1)
+    : null;
   const haiSheet = _isHaibukiyaClient(activeClient)
     ? customSheets.find(s => s && /^(灰吹屋 OCR|ナショナル麻布 OCR)$/.test(String(s.name || '')) && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
@@ -8769,6 +8808,14 @@ function renderResults(res, opts = {}) {
     const sBody = sanSheet.rows.slice(sIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
       esc(sanSheet.name || '三徳'), sHeaders, sBody, true
+    );
+  } else if (rosenSheet) {
+    // Keep sparse blank day qty — do not shift cols via generic remapper.
+    const rIdx = rosenSheet.headerIdx >= 0 ? rosenSheet.headerIdx : 0;
+    const rHeaders = (rosenSheet.rows[rIdx] || []).map(c => String(c ?? ''));
+    const rBody = rosenSheet.rows.slice(rIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
+      esc(rosenSheet.name || 'ローゼン'), rHeaders, rBody, true
     );
   } else if (haiSheet) {
     const hIdx = haiSheet.headerIdx >= 0 ? haiSheet.headerIdx : 0;

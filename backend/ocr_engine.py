@@ -872,6 +872,9 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     if profile == "santoku":
         _attach_santoku_sheet(output, client_data)
         return
+    if profile == "rosen":
+        _attach_rosen_sheet(output, client_data)
+        return
     if profile == "haibukiya_layout":
         _attach_haibukiya_sheet(output, client_data)
         return
@@ -890,6 +893,9 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
         return
     if _should_extract_santoku(None, text):
         _attach_santoku_sheet(output, None)
+        return
+    if _should_extract_rosen(None, text):
+        _attach_rosen_sheet(output, None)
         return
     if _should_extract_haibukiya(None, text):
         _attach_haibukiya_sheet(output, None)
@@ -2503,6 +2509,335 @@ def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
     )
     headers = rows[0]
     output["santoku_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in rows[1:]
+    ]
+
+
+# ローゼン: printed 商品コード/名・入り数/原価/総数/dates →
+# output 商品コード | 商品名 | 規格 | 数量 | 単価 | 金額 | dates
+_ROSEN_OUT_FIXED = ["商品コード", "商品名", "規格", "数量", "単価", "金額"]
+_ROSEN_DATE_WD_RE = re.compile(
+    r"(\d{1,2})\s*[/／]\s*(\d{1,2})\s*[（(]\s*([月火水木金土日])\s*[）)]"
+)
+_ROSEN_JAN_RE = re.compile(r"(\d{8,14})")
+_ROSEN_COST_RE = re.compile(r"^\d{1,5}(?:[.,]\d{1,2})$")
+_ROSEN_IRISU_RE = re.compile(r"(パック|袋|本|個|玉|束|箱|ケース|入り|入)", re.IGNORECASE)
+_ROSEN_QTY_RE = re.compile(r"^\d{1,4}$")
+_ROSEN_WD_ONLY_RE = re.compile(r"^[（(]?[月火水木金土日][）)]?$")
+
+
+def _is_rosen_client(client_data: Optional[dict]) -> bool:
+    return _client_profile(client_data) == "rosen"
+
+
+def _should_extract_rosen(client_data: Optional[dict], text: str) -> bool:
+    if _client_code(client_data):
+        return _is_rosen_client(client_data)
+    t = text or ""
+    return ("ローゼン" in t or "相鉄ローゼン" in t) and ("入り数" in t or "原価" in t)
+
+
+def _rosen_date_label(text: str) -> str:
+    compact = _hai_compact(text)
+    m = _ROSEN_DATE_WD_RE.search(compact)
+    if m:
+        return f"{int(m.group(1))}/{int(m.group(2))}（{m.group(3)}）"
+    raw = _hai_date_label(text)
+    return raw or ""
+
+
+def _rosen_split_code_name(blob: str) -> tuple:
+    """Split combined product cell → (JAN digits only, remaining name text)."""
+    t = (blob or "").strip()
+    if not t:
+        return "", ""
+    m = _ROSEN_JAN_RE.search(t)
+    if not m:
+        return "", t
+    code = m.group(1)
+    name = (t[: m.start()] + " " + t[m.end() :]).strip()
+    name = re.sub(r"\s+", " ", name).strip(" /｜|　")
+    return code, name
+
+
+def _rosen_pair_date_weekdays(hdr_items: list) -> list:
+    dated = []
+    used = set()
+    for i, it in enumerate(hdr_items):
+        lbl = _rosen_date_label(it["text"])
+        if not lbl:
+            continue
+        if "（" not in lbl:
+            for j, other in enumerate(hdr_items):
+                if j == i or j in used:
+                    continue
+                if abs(other["y"] - it["y"]) > 18 or abs(other["xc"] - it["xc"]) > 55:
+                    continue
+                wd = _hai_weekday(other["text"])
+                if not wd and _ROSEN_WD_ONLY_RE.match(_hai_compact(other["text"]) or ""):
+                    wd = _hai_compact(other["text"]).strip("（）()")
+                if wd and wd in "月火水木金土日":
+                    lbl = f"{lbl}（{wd}）"
+                    used.add(j)
+                    break
+        dated.append({"xc": it["xc"], "label": lbl, "y": it["y"]})
+    return dated
+
+
+def _rosen_content_role(text: str) -> str:
+    """Classify body tokens for left printed columns (入り数/原価/総数/product)."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    c = _hai_compact(t)
+    if re.fullmatch(r"\d{8,14}", c):
+        return "jan"
+    if _ROSEN_COST_RE.match(c.replace(",", ".")):
+        return "cost"  # 原価 → 単価
+    if re.match(r"^\d{1,4}", c) and _ROSEN_IRISU_RE.search(c):
+        return "irisu"  # 入り数 → 規格
+    if _ROSEN_IRISU_RE.search(c) and not re.search(r"特別栽培|週間値決め|千葉|群馬|茨城", c):
+        return "irisu"
+    if _ROSEN_QTY_RE.match(c):
+        return "qty"  # 総数 or day qty
+    return "name"
+
+
+def _extract_rosen_rows(lines: list) -> Optional[list]:
+    """
+    Extract Rosen weekly list into client heading columns:
+    商品コード | 商品名 | 規格 | 数量 | 単価 | 金額 | M/D（曜）×N
+    """
+    items = _hai_items(lines)
+    if not items:
+        return None
+
+    rough_dates = [it for it in items if _rosen_date_label(it["text"])]
+    if len(rough_dates) < 3:
+        return None
+
+    _y_bk: dict = {}
+    for it in rough_dates:
+        bk = round(it["y"] / 20) * 20
+        _y_bk[bk] = _y_bk.get(bk, 0) + 1
+    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
+    # Tight band: do not swallow the first data row (JAN sits just below header).
+    hdr_h = max((it["h"] for it in rough_dates if abs(it["y"] - hdr_y) < 12), default=14.0)
+    HDR_TOL = max(14.0, min(24.0, hdr_h * 1.15))
+    hdr_bottom = hdr_y + HDR_TOL
+
+    hdr_band = [it for it in items if abs(it["y"] - hdr_y) <= HDR_TOL]
+    paired = _rosen_pair_date_weekdays(hdr_band)
+
+    date_anchors: list = []
+    seen_day: set = set()
+    seen_xc: list = []
+    for d in sorted(paired, key=lambda a: a["xc"]):
+        day_key = d["label"].split("（")[0]
+        if day_key in seen_day:
+            continue
+        if any(abs(d["xc"] - sx) < 18 for sx in seen_xc):
+            continue
+        seen_day.add(day_key)
+        seen_xc.append(d["xc"])
+        date_anchors.append({"xc": d["xc"], "label": d["label"]})
+    if len(date_anchors) < 3:
+        return None
+
+    first_date_xc = date_anchors[0]["xc"]
+    date_cut = first_date_xc - 10
+
+    # Printed left headers: 入り数 / 原価 / 総数 (ignore 特売 corner mark).
+    role_xs = {"product": [], "irisu": [], "cost": [], "total": []}
+    for it in hdr_band:
+        if it["xc"] >= date_cut:
+            continue
+        c = _hai_compact(it["text"])
+        if not c or c == "特売":
+            continue
+        if "入り数" in c or c == "入数":
+            role_xs["irisu"].append(it["xc"])
+        elif "原価" in c:
+            role_xs["cost"].append(it["xc"])
+        elif c == "総数":
+            role_xs["total"].append(it["xc"])
+        elif any(k in c for k in ("商品コード", "商品名")):
+            role_xs["product"].append(it["xc"])
+
+    margin = max(5.0, first_date_xc * 0.02)
+    span = max(1.0, first_date_xc - margin)
+    defaults = {"product": 0.22, "irisu": 0.58, "cost": 0.74, "total": 0.90}
+
+    def _avg_or(key: str) -> float:
+        xs = role_xs[key]
+        return (sum(xs) / len(xs)) if xs else (margin + span * defaults[key])
+
+    # Geometric anchors for printed cols (used for day-cut + qty→総数).
+    print_anchors = {
+        "product": _avg_or("product"),
+        "irisu": _avg_or("irisu"),
+        "cost": _avg_or("cost"),
+        "total": _avg_or("total"),
+    }
+
+    date_bounds = [-float("inf")]
+    for i in range(len(date_anchors) - 1):
+        date_bounds.append((date_anchors[i]["xc"] + date_anchors[i + 1]["xc"]) / 2.0)
+    date_bounds.append(float("inf"))
+
+    def _date_col(xc_val: float) -> int:
+        for i in range(len(date_anchors)):
+            if date_bounds[i] <= xc_val < date_bounds[i + 1]:
+                return i
+        return 0
+
+    body = [
+        it for it in items
+        if it["y"] > hdr_bottom
+        and not _rosen_date_label(it["text"])
+        and not _ROSEN_WD_ONLY_RE.match(_hai_compact(it["text"]) or "")
+        and _hai_compact(it["text"]) not in ("特売", "入り数", "入数", "原価", "総数", "商品コード", "商品名")
+    ]
+    if not body:
+        return None
+
+    # Prefer JAN tokens as row anchors (tall product cells).
+    jan_anchors = sorted(
+        [it for it in body if re.fullmatch(r"\d{8,14}", _hai_compact(it["text"]) or "")],
+        key=lambda a: a["y"],
+    )
+    if len(jan_anchors) >= 1:
+        clusters: list = [[] for _ in jan_anchors]
+        for it in body:
+            best_i = min(range(len(jan_anchors)), key=lambda i: abs(it["y"] - jan_anchors[i]["y"]))
+            clusters[best_i].append(it)
+    else:
+        body_sorted = sorted(body, key=lambda a: a["y"])
+        heights = sorted(it["h"] for it in body_sorted) or [14.0]
+        med_h = heights[len(heights) // 2]
+        gap = max(16.0, med_h * 1.15)
+        clusters = []
+        cur = [body_sorted[0]]
+        for it in body_sorted[1:]:
+            if it["y"] - cur[-1]["y"] <= gap:
+                cur.append(it)
+            else:
+                clusters.append(cur)
+                cur = [it]
+        clusters.append(cur)
+
+    header = list(_ROSEN_OUT_FIXED) + [a["label"] for a in date_anchors]
+    n_fixed = len(_ROSEN_OUT_FIXED)
+    sheet_rows: list = [header]
+
+    def _put(cells: list, idx: int, val: str) -> None:
+        val = (val or "").strip()
+        if not val:
+            return
+        cells[idx] = f"{cells[idx]} {val}".strip() if cells[idx] else val
+
+    for cl in clusters:
+        cells = [""] * len(header)
+        product_bits: list = []
+        pending_qty: list = []
+
+        for it in sorted(cl, key=lambda a: (a["y"], a["xc"])):
+            t = it["text"].strip()
+            if not t:
+                continue
+            if it["xc"] >= date_cut:
+                _put(cells, n_fixed + _date_col(it["xc"]), t)
+                continue
+            role = _rosen_content_role(t)
+            if role == "jan":
+                code, _ = _rosen_split_code_name(t)
+                if code and not cells[0]:
+                    cells[0] = code
+                elif not cells[0]:
+                    cells[0] = re.sub(r"\D", "", t) or t
+            elif role == "irisu":
+                _put(cells, 2, t)  # 規格
+            elif role == "cost":
+                _put(cells, 4, t)  # 単価
+            elif role == "qty":
+                pending_qty.append(it)
+            else:
+                product_bits.append(t)
+
+        # Leftover product text → 商品名 (and split JAN if jammed together).
+        if product_bits:
+            blob = " ".join(product_bits)
+            code, name = _rosen_split_code_name(blob)
+            if code and not cells[0]:
+                cells[0] = code
+            if name:
+                _put(cells, 1, name)
+            elif blob and not code:
+                _put(cells, 1, blob)
+
+        # If JAN still missing but 商品名 starts with digits, split again.
+        if not cells[0] and cells[1]:
+            code, name = _rosen_split_code_name(cells[1])
+            if code:
+                cells[0] = code
+                cells[1] = name
+
+        # Bare integers left of dates → 数量 (総数), not 規格/単価.
+        for it in pending_qty:
+            t = it["text"].strip()
+            if not cells[3]:
+                # Prefer nearest among irisu/cost/total; force 数量 when others filled.
+                dists = [
+                    (abs(it["xc"] - print_anchors["irisu"]), "irisu"),
+                    (abs(it["xc"] - print_anchors["cost"]), "cost"),
+                    (abs(it["xc"] - print_anchors["total"]), "total"),
+                ]
+                dists.sort()
+                best = dists[0][1]
+                if best != "total" and (cells[2] if best == "irisu" else cells[4]):
+                    best = "total"
+                if best == "total" or not cells[3]:
+                    _put(cells, 3, t)  # 数量
+                else:
+                    _put(cells, 3, t)
+            else:
+                _put(cells, 3, t)
+
+        # 金額 stays blank unless OCR literally had an amount (rare on Rosen).
+        if not any(cells[i].strip() for i in range(n_fixed)):
+            continue
+        if not cells[0].strip() and not cells[1].strip() and not cells[2].strip():
+            continue
+        sheet_rows.append(cells)
+
+    return sheet_rows if len(sheet_rows) > 1 else None
+
+
+def _attach_rosen_sheet(output: dict, client_data: Optional[dict]) -> None:
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+    if not _should_extract_rosen(client_data, text):
+        return
+
+    rows = None
+    pdf_path = str(output.get("_hai_pdf") or "")
+    if pdf_path:
+        pdf_lines = _hai_lines_from_pdf(pdf_path)
+        if pdf_lines:
+            rows = _extract_rosen_rows(pdf_lines)
+
+    if not rows:
+        ocr_lines = (output.get("paddle") or {}).get("lines") or []
+        if ocr_lines:
+            rows = _extract_rosen_rows(ocr_lines)
+
+    if not rows:
+        return
+    output.setdefault("custom_sheets", []).insert(
+        0, {"name": "ローゼン OCR", "rows": rows, "headerIdx": 0, "hasHeader": True}
+    )
+    headers = rows[0]
+    output["rosen_extracted_rows"] = [
         {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
         for row in rows[1:]
     ]

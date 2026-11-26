@@ -9,6 +9,7 @@ Profiles:
   haibukiya_layout — haibukiya + national (shared 品目…備考 + date/変更 sheet)
   wald             — wald_delica
   santoku          — santoku (商品名|産地|規格|dates|総計, no skips)
+  rosen            — rosen (商品コード|商品名|規格|数量|単価|金額|dates)
   joso             — joso
   generic          — everyone else (no custom extractor)
 
@@ -27,12 +28,12 @@ CLIENT_OCR_PROFILES: dict[str, str] = {
     "wald_delica": "wald",
     "worlddelica": "wald",  # alias only; not in dropdown
     "santoku": "santoku",
+    "rosen": "rosen",
     "joso": "joso",
     "jososeikyo": "joso",
     # Explicit generic — listed so tests/docs stay complete.
     "greenwald": "generic",
     "props_japan": "generic",
-    "rosen": "generic",
     "sanchoku": "generic",
     "fusui_project": "generic",
     "nanohana": "generic",

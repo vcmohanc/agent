@@ -30,7 +30,7 @@ EXPECTED_PROFILES = {
     "greenwald": "generic",
     "national": "haibukiya_layout",
     "props_japan": "generic",
-    "rosen": "generic",
+    "rosen": "rosen",
     "wald_delica": "wald",
     "haibukiya": "haibukiya_layout",
     "santoku": "santoku",
@@ -73,6 +73,10 @@ def test_is_client_helpers_are_code_exact():
     assert not eng._is_santoku_client({"code": "haibukiya", "name_ja": "三徳っぽい"})
     assert not eng._is_santoku_client({"code": "chiba santoku"})
 
+    assert eng._is_rosen_client({"code": "rosen"})
+    assert not eng._is_rosen_client({"code": "santoku", "name_ja": "ローゼン"})
+    assert not eng._is_rosen_client({"code": "greenwald"})
+
     assert eng._is_joso_client({"code": "joso"})
     assert not eng._is_joso_client({"code": "santoku", "name_ja": "常総"})
     print("test_is_client_helpers_are_code_exact: PASSED")
@@ -80,17 +84,26 @@ def test_is_client_helpers_are_code_exact():
 
 def test_router_runs_only_matching_profile():
     """Selected generic clients must not receive custom sheets from other extractors."""
-    for code in ("greenwald", "props_japan", "rosen", "sanchoku", "fusui_project", "nanohana"):
+    for code in ("greenwald", "props_japan", "sanchoku", "fusui_project", "nanohana"):
         out = _empty_output()
         # Seed text that would tempt every heuristic.
-        out["fused_text"] = "灰吹屋 ワルドデリカ 三徳 常総生協 品目 JAN 栽培 デリカフーズ 商品名 日曜日"
+        out["fused_text"] = "灰吹屋 ワルドデリカ 三徳 常総生協 ローゼン 品目 JAN 栽培 デリカフーズ 商品名 日曜日"
         out["paddle"]["full_text"] = out["fused_text"]
         eng._attach_client_specific_sheets(out, {"code": code, "name_ja": code})
         assert "wald_extracted_rows" not in out, code
         assert "santoku_extracted_rows" not in out, code
         assert "haibukiya_extracted_rows" not in out, code
+        assert "rosen_extracted_rows" not in out, code
         sheets = out.get("custom_sheets") or []
         assert not any("OCR" in str(s.get("name") or "") for s in sheets), (code, sheets)
+
+    # Rosen selected → only Rosen path (empty lines → no sheet, but no other extractors).
+    out = _empty_output()
+    out["fused_text"] = "ローゼン 灰吹屋 三徳 ワルドデリカ"
+    eng._attach_client_specific_sheets(out, {"code": "rosen", "name_ja": "ローゼン"})
+    assert "haibukiya_extracted_rows" not in out
+    assert "santoku_extracted_rows" not in out
+    assert "wald_extracted_rows" not in out
     print("test_router_runs_only_matching_profile: PASSED")
 
 
@@ -112,18 +125,22 @@ def test_db_helpers_match_profiles():
     assert not db._client_is_haibukiya({"code": "santoku"})
     assert db._client_is_santoku({"code": "santoku"})
     assert not db._client_is_santoku({"code": "national"})
+    assert db._client_is_rosen({"code": "rosen"})
+    assert not db._client_is_rosen({"code": "santoku"})
     print("test_db_helpers_match_profiles: PASSED")
 
 
 def test_should_extract_respects_selected_client():
     # Selected wrong client → False even if text looks like the form.
-    text = "灰吹屋 品目 JAN 栽培区分 ワルドデリカ デリカフーズ 商品名 日曜日 三徳"
+    text = "灰吹屋 品目 JAN 栽培区分 ワルドデリカ デリカフーズ 商品名 日曜日 三徳 ローゼン 入り数 原価"
     assert not eng._should_extract_haibukiya({"code": "santoku"}, text)
     assert not eng._should_extract_wald({"code": "santoku"}, text)
     assert eng._should_extract_santoku({"code": "santoku"}, text)
     assert eng._should_extract_haibukiya({"code": "haibukiya"}, text)
     assert eng._should_extract_wald({"code": "wald_delica"}, text)
     assert not eng._should_extract_wald({"code": "greenwald"}, text)
+    assert eng._should_extract_rosen({"code": "rosen"}, text)
+    assert not eng._should_extract_rosen({"code": "santoku"}, text)
     print("test_should_extract_respects_selected_client: PASSED")
 
 
