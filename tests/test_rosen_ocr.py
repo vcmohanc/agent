@@ -1,4 +1,4 @@
-"""ローゼン OCR: 商品コード|商品名|規格|数量|単価|金額|dates — JAN split, no column shift."""
+"""ローゼン OCR: 商品コード|商品名|規格|数量|単価|dates — JAN split; skip 特売/金額."""
 from __future__ import annotations
 
 import sys
@@ -74,7 +74,9 @@ def test_rosen_splits_jan_and_maps_columns():
     rows = eng._extract_rosen_rows(_sample_lines())
     assert rows is not None
     hdr = rows[0]
-    assert hdr[:6] == ["商品コード", "商品名", "規格", "数量", "単価", "金額"]
+    assert hdr[:5] == ["商品コード", "商品名", "規格", "数量", "単価"]
+    assert "金額" not in hdr
+    assert "特売" not in hdr
     assert "11/5（木）" in hdr
     assert "11/11（水）" in hdr
     assert len(rows) >= 3
@@ -87,7 +89,6 @@ def test_rosen_splits_jan_and_maps_columns():
     assert r1[2] == "1パック"  # 規格
     assert r1[3] == "6"  # 数量 ← 総数
     assert r1[4] == "170.00"  # 単価 ← 原価
-    assert r1[5] == ""  # 金額 blank
     i5 = hdr.index("11/5（木）")
     i6 = hdr.index("11/6（金）")
     i7 = hdr.index("11/7（土）")

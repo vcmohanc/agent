@@ -2515,8 +2515,9 @@ def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
 
 
 # ローゼン: printed 商品コード/名・入り数/原価/総数/dates →
-# output 商品コード | 商品名 | 規格 | 数量 | 単価 | 金額 | dates
-_ROSEN_OUT_FIXED = ["商品コード", "商品名", "規格", "数量", "単価", "金額"]
+# output 商品コード | 商品名 | 規格 | 数量 | 単価 | dates
+# (特売 and 金額 are skipped — not data columns)
+_ROSEN_OUT_FIXED = ["商品コード", "商品名", "規格", "数量", "単価"]
 _ROSEN_DATE_WD_RE = re.compile(
     r"(\d{1,2})\s*[/／]\s*(\d{1,2})\s*[（(]\s*([月火水木金土日])\s*[）)]"
 )
@@ -2607,7 +2608,8 @@ def _rosen_content_role(text: str) -> str:
 def _extract_rosen_rows(lines: list) -> Optional[list]:
     """
     Extract Rosen weekly list into client heading columns:
-    商品コード | 商品名 | 規格 | 数量 | 単価 | 金額 | M/D（曜）×N
+    商品コード | 商品名 | 規格 | 数量 | 単価 | M/D（曜）×N
+    (特売 / 金額 are omitted.)
     """
     items = _hai_items(lines)
     if not items:
@@ -2804,7 +2806,6 @@ def _extract_rosen_rows(lines: list) -> Optional[list]:
             else:
                 _put(cells, 3, t)
 
-        # 金額 stays blank unless OCR literally had an amount (rare on Rosen).
         if not any(cells[i].strip() for i in range(n_fixed)):
             continue
         if not cells[0].strip() and not cells[1].strip() and not cells[2].strip():
@@ -2833,6 +2834,13 @@ def _attach_rosen_sheet(output: dict, client_data: Optional[dict]) -> None:
 
     if not rows:
         return
+    # Defense: never emit 特売 / 金額 as Rosen data columns.
+    hdr0 = rows[0] or []
+    drop = {i for i, h in enumerate(hdr0) if _hai_compact(str(h)) in ("特売", "金額")}
+    if drop:
+        keep = [i for i in range(len(hdr0)) if i not in drop]
+        rows = [[(r[i] if i < len(r) else "") for i in keep] for r in rows]
+
     output.setdefault("custom_sheets", []).insert(
         0, {"name": "ローゼン OCR", "rows": rows, "headerIdx": 0, "hasHeader": True}
     )

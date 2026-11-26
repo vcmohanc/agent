@@ -7049,7 +7049,7 @@ function _buildClientExtractedSheet(sheets, client) {
     return null;
   }
 
-  // ローゼン: clone OCR sheet (商品コード|商品名|規格|数量|単価|金額|dates).
+  // ローゼン: clone OCR sheet (商品コード|商品名|規格|数量|単価|dates; no 特売/金額).
   // Keep sparse blank day cells — do not remap through generic heading aligner.
   if (_isRosenClient(client)) {
     const rosenSheet = sheets.find(s => s && String(s.name || '') === 'ローゼン OCR')
@@ -7058,11 +7058,20 @@ function _buildClientExtractedSheet(sheets, client) {
     const rosenRows = rosenSheet?.rows;
     if (Array.isArray(rosenRows) && rosenRows.length > 1) {
       const hdrIdx = (rosenSheet.hasHeader && rosenSheet.headerIdx >= 0) ? rosenSheet.headerIdx : 0;
-      const hdr = (rosenRows[hdrIdx] || []).map(c => String(c ?? ''));
-      const body = rosenRows
+      let hdr = (rosenRows[hdrIdx] || []).map(c => String(c ?? ''));
+      let body = rosenRows
         .filter((_, ri) => ri !== hdrIdx)
         .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
         .filter(r => r.some(v => String(v).trim()));
+      // Rosen-only: drop 特売 / 金額 if present.
+      const dropIdx = hdr
+        .map((h, i) => (/特売|金額/.test(String(h).replace(/\s+/g, '')) ? i : -1))
+        .filter(i => i >= 0);
+      if (dropIdx.length) {
+        const keep = hdr.map((_, i) => i).filter(i => !dropIdx.includes(i));
+        hdr = keep.map(i => hdr[i]);
+        body = body.map(r => keep.map(i => r[i] ?? ''));
+      }
       if (body.length) {
         return {
           name: (client.name_ja || client.code || '') + ' 発注書',
@@ -8811,9 +8820,18 @@ function renderResults(res, opts = {}) {
     );
   } else if (rosenSheet) {
     // Keep sparse blank day qty — do not shift cols via generic remapper.
+    // Rosen-only: never show 特売 / 金額.
     const rIdx = rosenSheet.headerIdx >= 0 ? rosenSheet.headerIdx : 0;
-    const rHeaders = (rosenSheet.rows[rIdx] || []).map(c => String(c ?? ''));
-    const rBody = rosenSheet.rows.slice(rIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    let rHeaders = (rosenSheet.rows[rIdx] || []).map(c => String(c ?? ''));
+    let rBody = rosenSheet.rows.slice(rIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const dropIdx = rHeaders
+      .map((h, i) => (/特売|金額/.test(String(h).replace(/\s+/g, '')) ? i : -1))
+      .filter(i => i >= 0);
+    if (dropIdx.length) {
+      const keep = rHeaders.map((_, i) => i).filter(i => !dropIdx.includes(i));
+      rHeaders = keep.map(i => rHeaders[i]);
+      rBody = rBody.map(r => keep.map(i => r[i] ?? ''));
+    }
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
       esc(rosenSheet.name || 'ローゼン'), rHeaders, rBody, true
     );

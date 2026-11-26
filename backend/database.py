@@ -1040,7 +1040,7 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
-    # ローゼン: 商品コード|商品名|規格|数量|単価|金額|dates (JAN split from name).
+    # ローゼン: 商品コード|商品名|規格|数量|単価|dates (JAN split; 特売/金額 skipped).
     rosen_rows = result.get("rosen_extracted_rows")
     if isinstance(rosen_rows, list) and rosen_rows and _client_is_rosen(client_pub):
         result["paddle_extracted_rows"] = rosen_rows
@@ -1868,12 +1868,13 @@ def _migrate():
              WHERE code = 'santoku'
             """
         )
-        # ローゼン: split JAN/name; map 入り数→規格, 総数→数量, 原価→単価 (+ dates from OCR).
+        # ローゼン: split JAN/name; map 入り数→規格, 総数→数量, 原価→単価 (+ dates).
+        # Skip 特売 and 金額 as data columns.
         cur.execute(
             """
             UPDATE ocr_clients
                SET header_row = 1,
-                   heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額',
+                   heading_columns = '商品コード, 商品名, 規格, 数量, 単価',
                    skip_patterns = NULL
              WHERE code = 'rosen'
             """

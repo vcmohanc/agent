@@ -9,7 +9,7 @@ Profiles:
   haibukiya_layout — haibukiya + national (shared 品目…備考 + date/変更 sheet)
   wald             — wald_delica
   santoku          — santoku (商品名|産地|規格|dates|総計, no skips)
-  rosen            — rosen (商品コード|商品名|規格|数量|単価|金額|dates)
+  rosen            — rosen (商品コード|商品名|規格|数量|単価|dates; skip 特売/金額)
   joso             — joso
   generic          — everyone else (no custom extractor)
 
