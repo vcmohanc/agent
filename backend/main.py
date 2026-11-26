@@ -745,7 +745,7 @@ _TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
 _TODAY_ROSEN_COLS = 13
 _TODAY_WORLDDELICA_COLS = 5
-_TODAY_SANTOKU_COLS = 10
+_TODAY_SANTOKU_COLS = 11  # 商品名/産地/規格 + 7 dates + 総計
 _TODAY_JOSO_COLS = 8
 _TODAY_VALID_UNITS = (
     "cs", "p", "kg", "g", "束", "袋", "箱", "本", "個",
@@ -1022,12 +1022,11 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
         return rows
 
     if fmt == "santoku":
-        _start = _date(2026, 9, 28)
-        _day_cols = 6
-        _jp_wdays = ['日', '月', '火', '水', '木', '金', '土']
+        # Sample week matches printed sheet: 11/02 … 11/08 (7 days) + 総計.
+        _start = _date(2026, 11, 2)
+        _day_cols = 7
         _day_labels = [
-            (_start + _timedelta(days=i)).strftime("%m/%d") + "\n" +
-            _jp_wdays[(_start + _timedelta(days=i)).weekday() + 1 if (_start + _timedelta(days=i)).weekday() < 6 else 0]
+            (_start + _timedelta(days=i)).strftime("%m/%d")
             for i in range(_day_cols)
         ]
         _empty_days = [""] * _day_cols
@@ -1038,7 +1037,7 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
             {"type": "spacer", "cells": [""] * _TODAY_SANTOKU_COLS},
             {"type": "header", "cells": ["商品名", "産地", "規格"] + _day_labels + ["総計"]},
             {"type": "item",   "cells": ["ベジコープ 小松菜", "千葉・茨城", "200g"] + _empty_days + [""]},
-            {"type": "item",   "cells": ["ベジコープ ベビーリーフ", "千葉", "40g"] + _empty_days + [""]},
+            {"type": "item",   "cells": ["ベジコープ　ベビーリーフ", "千葉", "４０ｇ"] + ["1", "0", "0", "1", "0", "0", "0"] + ["2"]},
             {"type": "item",   "cells": ["ベジコープ グリーンリーフ", "千葉・群馬", "L"] + _empty_days + [""]},
             {"type": "item",   "cells": ["ベジコープ サニーレタス", "千葉・群馬", "L"] + _empty_days + [""]},
             {"type": "spacer", "cells": [""] * _TODAY_SANTOKU_COLS},
@@ -1184,7 +1183,11 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "santoku":
-        col_widths = {"A": 36.0, "B": 16.0, "C": 10.0, "D": 10.0, "E": 10.0, "F": 10.0, "G": 10.0, "H": 10.0, "I": 10.0, "J": 10.0}
+        col_widths = {
+            "A": 36.0, "B": 12.0, "C": 10.0,
+            "D": 8.0, "E": 8.0, "F": 8.0, "G": 8.0, "H": 8.0, "I": 8.0, "J": 8.0,
+            "K": 8.0,
+        }
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "josoSeikyo":
@@ -1458,7 +1461,7 @@ _JP_WDAYS: list[str] = ['月', '火', '水', '木', '金', '土', '日']  # 0=Mo
 # How many header cells are date-related per format
 _DATE_COL_COUNT: dict[str, int] = {
     "chiba": 6, "haibukiya": 12, "tsukiji": 6, "national_azabu": 12,
-    "props_japan": 6, "rosen": 7, "santoku": 6,
+    "props_japan": 6, "rosen": 7, "santoku": 7,
 }
 
 

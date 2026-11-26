@@ -514,6 +514,7 @@ def process_image(file_path: str, engines: str = "all", client_data: Optional[di
             output.setdefault("custom_sheets", []).insert(0, joso_sheet)
 
     _attach_wald_delica_sheet(output, client_data)
+    _attach_santoku_sheet(output, client_data)
     _attach_haibukiya_sheet(output, client_data)
     output.pop("_wald_image", None)
 
@@ -676,6 +677,7 @@ def process_pdf(file_path: str, engines: str = "all", client_data: Optional[dict
 
     output["_hai_pdf"] = file_path
     _attach_wald_delica_sheet(output, client_data)
+    _attach_santoku_sheet(output, client_data)
     _attach_haibukiya_sheet(output, client_data)
     output.pop("_hai_pdf", None)
     kept_image = output.pop("_wald_image", None)
@@ -2305,6 +2307,197 @@ def _hai_lines_from_pdf(pdf_path: str) -> list:
             "bbox": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
         })
     return lines
+
+# 三徳: 商品名 | 産地 | 規格 | MM/DD × N | 総計 — keep every header & cell (incl. 0).
+_SAN_FIXED = ["商品名", "産地", "規格"]
+
+
+def _is_santoku_client(client_data: Optional[dict]) -> bool:
+    """True for 三徳 only — not 千葉_群馬 / chiba santoku."""
+    if not client_data:
+        return False
+    code = str(client_data.get("code") or "").lower().strip()
+    if code in ("chiba santoku", "chiba_santoku", "chiba-gunma", "chiba_gunma"):
+        return False
+    if code == "santoku":
+        return True
+    blob = " ".join(str(client_data.get(k) or "") for k in ("code", "name_ja", "name_en"))
+    if re.search(r"千葉[_・\s]?群馬", blob):
+        return False
+    return "三徳" in blob
+
+
+def _should_extract_santoku(client_data: Optional[dict], text: str) -> bool:
+    if _is_santoku_client(client_data):
+        return True
+    # Text-only fallback: require 三徳, not merely "santoku" (avoids chiba_santoku filenames).
+    return "三徳" in (text or "")
+
+
+def _san_date_label(text: str) -> str:
+    """MM/DD zero-padded date header for 三徳 (sample uses 11/02 … 11/08)."""
+    raw = _hai_date_label(text)
+    if not raw:
+        return ""
+    try:
+        month_s, day_s = raw.split("/", 1)
+        return f"{int(month_s):02d}/{int(day_s):02d}"
+    except Exception:
+        return raw
+
+
+def _extract_santoku_rows(lines: list) -> Optional[list]:
+    """Extract 商品名/産地/規格 + all date cols + 総計. Never drop 0 or blank-qty rows with a name."""
+    items = _hai_items(lines)
+    if not items:
+        return None
+
+    date_hits = [(it, _san_date_label(it["text"])) for it in items if _san_date_label(it["text"])]
+    if not date_hits:
+        return None
+
+    _y_bk: dict = {}
+    for it, _ in date_hits:
+        bk = round(it["y"] / 20) * 20
+        _y_bk[bk] = _y_bk.get(bk, 0) + 1
+    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
+    HDR_TOL = 25
+
+    date_anchors: list = []
+    seen_xc: list = []
+    for it, lbl in date_hits:
+        if abs(it["y"] - hdr_y) > HDR_TOL:
+            continue
+        if any(abs(it["xc"] - sx) < 15 for sx in seen_xc):
+            continue
+        seen_xc.append(it["xc"])
+        date_anchors.append({"xc": it["xc"], "label": lbl})
+    date_anchors.sort(key=lambda a: a["xc"])
+    if not date_anchors:
+        return None
+
+    first_date_xc = date_anchors[0]["xc"]
+    last_date_xc = date_anchors[-1]["xc"]
+
+    left_hdr = [
+        it for it in items
+        if abs(it["y"] - hdr_y) <= HDR_TOL and it["xc"] < first_date_xc - 10
+    ]
+    left_hdr.sort(key=lambda a: a["xc"])
+
+    _san_fixed_norm = [_hai_compact(s) for s in _SAN_FIXED]
+    fixed_anchors: list = []
+    for i, it in enumerate(left_hdr):
+        t_norm = _hai_compact(it["text"])
+        if t_norm in _san_fixed_norm:
+            label = _SAN_FIXED[_san_fixed_norm.index(t_norm)]
+        elif i < len(_SAN_FIXED):
+            label = _SAN_FIXED[i]
+        else:
+            continue  # ignore extra left-of-date header noise
+        fixed_anchors.append({"xc": it["xc"], "label": label})
+
+    # Always keep all three fixed columns (estimate missing ones).
+    if len(fixed_anchors) < len(_SAN_FIXED):
+        have = {a["label"] for a in fixed_anchors}
+        margin = max(5.0, first_date_xc * 0.04)
+        span = max(1.0, first_date_xc - margin)
+        n = len(_SAN_FIXED)
+        for i, label in enumerate(_SAN_FIXED):
+            if label in have:
+                continue
+            fixed_anchors.append({"xc": margin + (i + 0.5) * span / n, "label": label})
+        fixed_anchors.sort(key=lambda a: a["xc"])
+        # Re-label left→right as 商品名/産地/規格 so order is stable.
+        fixed_anchors = [
+            {"xc": a["xc"], "label": _SAN_FIXED[i]}
+            for i, a in enumerate(fixed_anchors[: len(_SAN_FIXED)])
+        ]
+
+    # 総計: right of last date; always present (estimate if OCR missed the header glyph).
+    right_hdr = sorted(
+        [it for it in items if abs(it["y"] - hdr_y) <= HDR_TOL and it["xc"] > last_date_xc + 15],
+        key=lambda a: a["xc"],
+    )
+    if right_hdr:
+        total_xc = right_hdr[0]["xc"]
+    else:
+        # Estimate one column width past the last date.
+        if len(date_anchors) >= 2:
+            gap = date_anchors[-1]["xc"] - date_anchors[-2]["xc"]
+        else:
+            gap = max(40.0, (date_anchors[-1]["xc"] - first_date_xc) / max(1, len(date_anchors)))
+        total_xc = date_anchors[-1]["xc"] + gap
+    total_anchor = {"xc": total_xc, "label": "総計"}
+
+    anchors = fixed_anchors + date_anchors + [total_anchor]
+    if len(anchors) < 4:
+        return None
+
+    header = [a["label"] for a in anchors]
+
+    bounds = [-float("inf")]
+    for i in range(len(anchors) - 1):
+        bounds.append((anchors[i]["xc"] + anchors[i + 1]["xc"]) / 2.0)
+    bounds.append(float("inf"))
+
+    def _col(xc_val: float) -> int:
+        for i in range(len(anchors)):
+            if bounds[i] <= xc_val < bounds[i + 1]:
+                return i
+        return 0
+
+    rows_map: dict = {}
+    for it in items:
+        if abs(it["y"] - hdr_y) <= HDR_TOL:
+            continue
+        rk = round(it["y"] / 20) * 20
+        rows_map.setdefault(rk, []).append(it)
+
+    sheet_rows: list = [header]
+    for rk in sorted(rows_map):
+        cells = [""] * len(anchors)
+        for it in rows_map[rk]:
+            t = it["text"].strip()
+            if not t:
+                continue
+            ci = _col(it["xc"])
+            cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
+        # Keep every non-empty row — including rows whose qty cells are "0".
+        if any(c.strip() for c in cells):
+            sheet_rows.append(cells)
+
+    return sheet_rows if len(sheet_rows) > 1 else None
+
+
+def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+    if not _should_extract_santoku(client_data, text):
+        return
+
+    rows = None
+    pdf_path = str(output.get("_hai_pdf") or "")
+    if pdf_path:
+        pdf_lines = _hai_lines_from_pdf(pdf_path)
+        if pdf_lines:
+            rows = _extract_santoku_rows(pdf_lines)
+
+    if not rows:
+        ocr_lines = (output.get("paddle") or {}).get("lines") or []
+        if ocr_lines:
+            rows = _extract_santoku_rows(ocr_lines)
+
+    if not rows:
+        return
+    output.setdefault("custom_sheets", []).insert(
+        0, {"name": "三徳 OCR", "rows": rows, "headerIdx": 0, "hasHeader": True}
+    )
+    headers = rows[0]
+    output["santoku_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in rows[1:]
+    ]
+
 
 def _attach_haibukiya_sheet(output: dict, client_data: Optional[dict]) -> None:
     text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")

@@ -1014,7 +1014,48 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
+    # 三徳: prefer dedicated sheet (商品名/産地/規格/dates/総計) over generic aligner.
+    san_rows = result.get("santoku_extracted_rows")
+    if isinstance(san_rows, list) and san_rows and _client_is_santoku(client_pub):
+        result["paddle_extracted_rows"] = san_rows
+        san_cols = list(san_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = san_rows
+                tbl["client_headers"] = san_cols
+                tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                if "三徳" not in str(sheet.get("name") or ""):
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
+
     return result
+
+
+def _client_is_santoku(client: Optional[dict]) -> bool:
+    """三徳 only — not 千葉_群馬 / chiba santoku."""
+    if not isinstance(client, dict):
+        return False
+    code = str(client.get("code") or "").lower().strip()
+    if code in ("chiba santoku", "chiba_santoku", "chiba-gunma", "chiba_gunma"):
+        return False
+    if code == "santoku":
+        return True
+    blob = " ".join(str(client.get(k) or "") for k in ("code", "name", "name_ja", "name_en"))
+    if re.search(r"千葉[_・\s]?群馬", blob):
+        return False
+    return "三徳" in blob
 
 
 def _client_is_haibukiya(client: Optional[dict]) -> bool:
@@ -1803,6 +1844,17 @@ def _migrate():
              WHERE code = 'chiba santoku'
                 OR name_ja LIKE '%千葉_群馬週間発注書%'
                 OR name_ja LIKE '%千葉・群馬週間発注書%'
+            """
+        )
+        # 三徳: fixed left cols + 総計; date headers come from each sheet's OCR week.
+        # Clear any Chiba skip_patterns that may have been applied by mistake.
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '商品名, 産地, 規格, 総計',
+                   skip_patterns = NULL
+             WHERE code = 'santoku'
             """
         )
         _seed_clients(cur)
