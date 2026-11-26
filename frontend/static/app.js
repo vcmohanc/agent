@@ -1064,7 +1064,7 @@ async function switchTodayOrderFormat(fmt) {
             : (nextFmt === 'tsukiji'
                 ? '発注書フォーマットを「築地産直ファーム（11列）」に切り替えました'
                 : (nextFmt === 'nanohana'
-                    ? '発注書フォーマットを「なのはな生活協同組合（6列）」に切り替えました'
+                    ? '発注書フォーマットを「なのはな生活協同組合（16列）」に切り替えました'
                     : (nextFmt === 'fusui'
                         ? '発注書フォーマットを「株式会社風水プロジェクト（7列）」に切り替えました'
                         : (nextFmt === 'greenworld'
