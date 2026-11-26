@@ -1840,13 +1840,30 @@ def _migrate():
         cur.close()
 
 
-def add_client(name_ja: str, name_en: str, code: str, keywords: str = "", header_row: Optional[int] = 1, heading_columns: str = "") -> dict:
+def add_client(
+    name_ja: str,
+    name_en: str,
+    code: str,
+    keywords: str = "",
+    header_row: Optional[int] = 1,
+    heading_columns: str = "",
+    skip_patterns: str = "",
+) -> dict:
     """Insert a new client. Returns the new row dict."""
     with _get_connection() as con:
         cur = con.cursor()
         cur.execute(
-            "INSERT INTO ocr_clients (code, name_ja, name_en, keywords, header_row, heading_columns) VALUES (%s, %s, %s, %s, %s, %s)",
-            (code.strip(), name_ja.strip(), name_en.strip(), keywords.strip(), header_row or 1, (heading_columns or "").strip()),
+            "INSERT INTO ocr_clients (code, name_ja, name_en, keywords, header_row, heading_columns, skip_patterns) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (
+                code.strip(),
+                name_ja.strip(),
+                name_en.strip(),
+                keywords.strip(),
+                header_row or 1,
+                (heading_columns or "").strip(),
+                (skip_patterns or "").strip() or None,
+            ),
         )
         new_id = cur.lastrowid
         cur.close()
@@ -1858,17 +1875,56 @@ def add_client(name_ja: str, name_en: str, code: str, keywords: str = "", header
         "keywords": keywords,
         "header_row": header_row or 1,
         "heading_columns": heading_columns,
+        "skip_patterns": (skip_patterns or "").strip(),
     }
 
 
-def update_client(client_id: int, name_ja: str, name_en: str, code: str, keywords: str = "", header_row: Optional[int] = 1, heading_columns: str = "") -> bool:
-    """Update an existing client row. Returns True if the client exists."""
+def update_client(
+    client_id: int,
+    name_ja: str,
+    name_en: str,
+    code: str,
+    keywords: str = "",
+    header_row: Optional[int] = 1,
+    heading_columns: str = "",
+    skip_patterns: Optional[str] = None,
+) -> bool:
+    """Update an existing client row. Returns True if the client exists.
+
+    When skip_patterns is None, leave the existing skip_patterns value unchanged
+    (identity edit without wiping heading-skip settings).
+    """
     with _get_connection() as con:
         cur = con.cursor()
-        cur.execute(
-            "UPDATE ocr_clients SET name_ja=%s, name_en=%s, code=%s, keywords=%s, header_row=%s, heading_columns=%s WHERE id=%s",
-            (name_ja.strip(), name_en.strip(), code.strip(), keywords.strip(), header_row or 1, (heading_columns or "").strip(), client_id),
-        )
+        if skip_patterns is None:
+            cur.execute(
+                "UPDATE ocr_clients SET name_ja=%s, name_en=%s, code=%s, keywords=%s, "
+                "header_row=%s, heading_columns=%s WHERE id=%s",
+                (
+                    name_ja.strip(),
+                    name_en.strip(),
+                    code.strip(),
+                    keywords.strip(),
+                    header_row or 1,
+                    (heading_columns or "").strip(),
+                    client_id,
+                ),
+            )
+        else:
+            cur.execute(
+                "UPDATE ocr_clients SET name_ja=%s, name_en=%s, code=%s, keywords=%s, "
+                "header_row=%s, heading_columns=%s, skip_patterns=%s WHERE id=%s",
+                (
+                    name_ja.strip(),
+                    name_en.strip(),
+                    code.strip(),
+                    keywords.strip(),
+                    header_row or 1,
+                    (heading_columns or "").strip(),
+                    (skip_patterns or "").strip() or None,
+                    client_id,
+                ),
+            )
         affected = cur.rowcount
         if affected == 0:
             cur.execute("SELECT id FROM ocr_clients WHERE id = %s", (client_id,))

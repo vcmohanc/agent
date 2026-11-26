@@ -59,7 +59,25 @@ let _orderSelectedIds = new Set();    // selected job_ids for bulk delete
 let _orderSort        = { col: 'date', dir: -1 }; // default: newest first
 let _clientModalEditId = null;
 
-// ── Client modal ──────────────────────────────────────────────
+// ── Client modal (Create / Update identity + heading/skip) ──
+function _clientOcrProfileLabel(clientOrCode) {
+  const code = typeof clientOrCode === 'string'
+    ? clientOrCode
+    : String(clientOrCode?.code || clientOrCode?.ocr_profile || '');
+  const profile = (clientOrCode && clientOrCode.ocr_profile)
+    || (typeof _clientOcrProfile === 'function' ? _clientOcrProfile({ code }) : 'generic')
+    || 'generic';
+  if (clientOrCode && clientOrCode.ocr_profile_label) return clientOrCode.ocr_profile_label;
+  return ({
+    haibukiya_layout: '専用OCR（灰吹屋レイアウト）',
+    wald: '専用OCR（ワルドデリカ）',
+    santoku: '専用OCR（三徳）',
+    joso: '専用OCR（常総）',
+    chiba_gunma: '専用OCR（千葉_群馬）',
+    generic: '汎用（見出し/スキップ設定）',
+  })[profile] || profile;
+}
+
 function openClientModal(client = null) {
   _clientModalEditId = client ? client.id : null;
   document.getElementById('clientModalTitle').textContent = client ? '取引先情報を編集' : '取引先を追加';
@@ -71,6 +89,18 @@ function openClientModal(client = null) {
   if (rowInput) rowInput.value = client && client.header_row != null ? client.header_row : 1;
   const colsInput = document.getElementById('clientFormHeadingColumns');
   if (colsInput) colsInput.value = client ? (client.heading_columns || '') : '';
+  const skipInput = document.getElementById('clientFormSkipPatterns');
+  if (skipInput) skipInput.value = client ? (client.skip_patterns || '') : '';
+  const noteEl = document.getElementById('clientFormProfileNote');
+  if (noteEl) {
+    if (client && client.code) {
+      noteEl.style.display = '';
+      noteEl.textContent = `OCRプロファイル（読み取り専用・コード連動）: ${_clientOcrProfileLabel(client)}。専用OCRは開発者がコードで定義します。`;
+    } else {
+      noteEl.style.display = 'none';
+      noteEl.textContent = '';
+    }
+  }
 
   document.getElementById('clientModalBackdrop').classList.remove('hidden');
   document.getElementById('clientFormNameJa').focus();
@@ -89,6 +119,7 @@ document.getElementById('clientFormSave')?.addEventListener('click', async () =>
   const keywords = document.getElementById('clientFormKeywords').value.trim();
   const headerRow = parseInt(document.getElementById('clientFormHeaderRow')?.value || '1', 10) || 1;
   const headingColumns = (document.getElementById('clientFormHeadingColumns')?.value || '').trim();
+  const skipPatterns = (document.getElementById('clientFormSkipPatterns')?.value || '').trim();
 
   if (!nameJa || !code) { showToast('取引先名(日本語)とコードは必須項目です', true); return; }
   const saveBtn = document.getElementById('clientFormSave');
@@ -103,7 +134,8 @@ document.getElementById('clientFormSave')?.addEventListener('click', async () =>
         code,
         keywords,
         header_row: headerRow,
-        heading_columns: headingColumns
+        heading_columns: headingColumns,
+        skip_patterns: skipPatterns,
       }) });
     if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || r.statusText);
     closeClientModal();
@@ -4526,6 +4558,12 @@ function openClientHeadingModal(client) {
   if (titleEl) {
     titleEl.textContent = `見出しフォーマット設定 — ${client.name_ja || client.code}`;
   }
+  const profileNote = document.getElementById('clientHeadingProfileNote');
+  if (profileNote) {
+    const label = _clientOcrProfileLabel(client);
+    profileNote.style.display = '';
+    profileNote.textContent = `OCRプロファイル（読み取り専用）: ${label} ／ code=${client.code || '—'}. 専用レイアウトはコード定義。ここでの見出し/スキップはこの取引先のみに保存されます。`;
+  }
   const rowInput      = document.getElementById('clientHeadingRow');
   const colsInput     = document.getElementById('clientHeadingColumns');
   const skipInput     = document.getElementById('clientSkipPatterns');
@@ -4650,7 +4688,7 @@ async function initClientsView() {
 async function reloadClientsSheet() {
   const tbody = document.getElementById('clientsSheetBody');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="9" class="sheet-loading">Loading…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="10" class="sheet-loading">Loading…</td></tr>';
 
   try {
     const res = await dbFetch('/api/db/clients');
@@ -4658,7 +4696,7 @@ async function reloadClientsSheet() {
     _clientsAllList = await res.json();
     renderClientsSheet();
   } catch (e) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="sheet-loading" style="color:var(--danger)">Error: ${esc(e.message)}</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="sheet-loading" style="color:var(--danger)">Error: ${esc(e.message)}</td></tr>`;
   }
 }
 
@@ -4672,7 +4710,9 @@ function getFilteredSortedClients() {
       const en     = (c.name_en || '').toLowerCase();
       const kw     = (c.keywords || '').toLowerCase();
       const hcols  = (c.heading_columns || '').toLowerCase();
-      if (!code.includes(q) && !ja.includes(q) && !en.includes(q) && !kw.includes(q) && !hcols.includes(q)) {
+      const skip   = (c.skip_patterns || '').toLowerCase();
+      const prof   = (c.ocr_profile_label || c.ocr_profile || '').toLowerCase();
+      if (!code.includes(q) && !ja.includes(q) && !en.includes(q) && !kw.includes(q) && !hcols.includes(q) && !skip.includes(q) && !prof.includes(q)) {
         return false;
       }
     }
@@ -4687,8 +4727,12 @@ function getFilteredSortedClients() {
     else if (col === 'name_en')   { av = (a.name_en || '').toLowerCase(); bv = (b.name_en || '').toLowerCase(); }
     else if (col === 'keywords')  { av = (a.keywords || '').toLowerCase(); bv = (b.keywords || '').toLowerCase(); }
     else if (col === 'heading_format') {
-      av = `row${a.header_row || 1}:${(a.heading_columns || '').toLowerCase()}`;
-      bv = `row${b.header_row || 1}:${(b.heading_columns || '').toLowerCase()}`;
+      av = `row${a.header_row || 1}:${(a.heading_columns || '').toLowerCase()}:${(a.skip_patterns || '').toLowerCase()}`;
+      bv = `row${b.header_row || 1}:${(b.heading_columns || '').toLowerCase()}:${(b.skip_patterns || '').toLowerCase()}`;
+    }
+    else if (col === 'ocr_profile') {
+      av = (a.ocr_profile || '').toLowerCase();
+      bv = (b.ocr_profile || '').toLowerCase();
     }
     else if (col === 'total_jobs'){ av = a.total_jobs ?? 0; bv = b.total_jobs ?? 0; }
     else                          { av = a.created_at || ''; bv = b.created_at || ''; }
@@ -4706,7 +4750,7 @@ function renderClientsSheet() {
   if (countEl) countEl.textContent = `${rows.length} 件`;
 
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="sheet-empty">該当する取引先が見つかりませんでした。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" class="sheet-empty">該当する取引先が見つかりませんでした。</td></tr>';
     return;
   }
 
@@ -4715,19 +4759,23 @@ function renderClientsSheet() {
       ? c.keywords.split(',').map(k => k.trim()).filter(Boolean).map(k => `<span class="client-kw-tag">${esc(k)}</span>`).join('')
       : '<span class="sheet-unassigned">—</span>';
 
-    // Heading Format Option preview
     const hRow = c.header_row || 1;
     let colsPreview = '';
     if (c.heading_columns) {
       const colItems = c.heading_columns.split(/[,、\n]+/).map(s => s.trim()).filter(Boolean);
-      const displayItems = colItems.slice(0, 4);
+      const displayItems = colItems.slice(0, 3);
       const moreCount = colItems.length - displayItems.length;
       colsPreview = displayItems.map(col => `<span class="client-col-chip">${esc(col)}</span>`).join('') +
         (moreCount > 0 ? `<span class="client-col-chip more" title="${esc(c.heading_columns)}">+${moreCount}</span>` : '');
     } else {
-      colsPreview = '<span class="sheet-unassigned" style="font-size:11px">デフォルト</span>';
+      colsPreview = '<span class="sheet-unassigned" style="font-size:11px">列未設定</span>';
     }
-    const headingFormatHtml = `<div class="client-cols-preview"><span class="client-row-badge">行 ${hRow}</span>${colsPreview}</div>`;
+    const skipPreview = c.skip_patterns
+      ? `<div style="margin-top:4px;font-size:11px;color:var(--muted)" title="${esc(c.skip_patterns)}">skip: ${esc(String(c.skip_patterns).split(/[,、\n]+/).filter(Boolean).slice(0, 3).join(', '))}${String(c.skip_patterns).split(/[,、\n]+/).filter(Boolean).length > 3 ? '…' : ''}</div>`
+      : '<div style="margin-top:4px;font-size:11px;color:var(--muted)">skip: なし</div>';
+    const headingFormatHtml = `<div class="client-cols-preview"><span class="client-row-badge">行 ${hRow}</span>${colsPreview}</div>${skipPreview}`;
+    const profileLabel = esc(c.ocr_profile_label || _clientOcrProfileLabel(c));
+    const profileHtml = `<span class="client-kw-tag" title="読み取り専用（code 連動）">${profileLabel}</span>`;
 
     const totalJobs = c.total_jobs != null ? c.total_jobs : 0;
     const date = c.created_at ? c.created_at.replace('T', ' ').slice(0, 16) : '—';
@@ -4739,17 +4787,17 @@ function renderClientsSheet() {
       <td>${esc(c.name_en || '—')}</td>
       <td>${kws}</td>
       <td>${headingFormatHtml}</td>
+      <td>${profileHtml}</td>
       <td style="text-align:center"><span class="badge ${totalJobs > 0 ? 'badge-done' : 'badge-queued'}">${totalJobs}</span></td>
       <td class="col-date">${esc(date)}</td>
       <td class="prod-actions">
-        <button class="prod-btn prod-btn-edit" data-id="${esc(c.id)}" title="取引先情報を編集">✎ 編集</button>
-        <button class="prod-btn prod-btn-headings" data-id="${esc(c.id)}" title="見出しフォーマットを設定">⚙ 見出し設定</button>
+        <button class="prod-btn prod-btn-edit" data-id="${esc(c.id)}" title="取引先情報・見出し/スキップを編集">✎ 編集</button>
+        <button class="prod-btn prod-btn-headings" data-id="${esc(c.id)}" title="見出しフォーマットを設定">⚙ 見出し</button>
         <button class="prod-btn prod-btn-del" data-id="${esc(c.id)}" title="取引先を削除">🗑</button>
       </td>
     </tr>`;
   }).join('');
 
-  // Wire edit, headings, and delete buttons
   tbody.querySelectorAll('.prod-btn-edit').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
@@ -4774,7 +4822,12 @@ function renderClientsSheet() {
       const id = parseInt(btn.dataset.id, 10);
       const client = _clientsAllList.find(x => x.id === id);
       const label = client ? `${client.name_ja} (${client.code})` : `ID ${id}`;
-      if (!(await showConfirmToast(`取引先「${label}」を削除しますか？ 既存の発注書データは保持されます。`))) return;
+      const jobs = client?.total_jobs != null ? client.total_jobs : 0;
+      const msg = `取引先「${label}」を削除しますか？\n` +
+        `・この操作はこの取引先マスタのみ削除します（他取引先には影響しません）\n` +
+        `・紐づく発注書 ${jobs} 件は保持され、取引先リンクは外れます\n` +
+        `・見出し/スキップ設定も削除されます`;
+      if (!(await showConfirmToast(msg))) return;
       btn.disabled = true;
       try {
         const r = await dbFetch(`/api/db/clients/${id}`, { method: 'DELETE' });
@@ -4785,8 +4838,9 @@ function renderClientsSheet() {
         showToast(`取引先「${label}」を削除しました`);
         await reloadClientsSheet();
         await reloadOrderSheet();
+        if (typeof loadHomeUploadClients === 'function') await loadHomeUploadClients(true);
       } catch (err) {
-        showToast('Delete failed: ' + err.message, true);
+        showToast('削除に失敗しました: ' + err.message, true);
         btn.disabled = false;
       }
     });
@@ -4820,7 +4874,7 @@ document.getElementById('clientsRefreshBtn')?.addEventListener('click', async ()
 // CSV Export for Clients
 document.getElementById('clientsExportBtn')?.addEventListener('click', () => {
   const rows = getFilteredSortedClients();
-  const header = ['No.', 'Client Code', 'Japanese Name', 'English Name', 'Keywords', 'Header Row', 'Heading Columns', 'Total Orders', 'Created At'];
+  const header = ['No.', 'Client Code', 'Japanese Name', 'English Name', 'Keywords', 'Header Row', 'Heading Columns', 'Skip Patterns', 'OCR Profile', 'Total Orders', 'Created At'];
   const lines = [header, ...rows.map((c, i) => [
     i + 1,
     c.code || '',
@@ -4829,6 +4883,8 @@ document.getElementById('clientsExportBtn')?.addEventListener('click', () => {
     c.keywords || '',
     c.header_row || 1,
     c.heading_columns || '',
+    c.skip_patterns || '',
+    c.ocr_profile_label || c.ocr_profile || '',
     c.total_jobs ?? 0,
     c.created_at ? c.created_at.replace('T', ' ').slice(0, 19) : '',
   ])].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','));

@@ -681,6 +681,8 @@ class ClientPayload(BaseModel):
     keywords:        str = Field(default="", max_length=1000)
     header_row:      Optional[int] = Field(default=1, ge=1, le=100)
     heading_columns: Optional[str] = Field(default="", max_length=2000)
+    # Optional on create/update; omit to leave existing skip_patterns unchanged on PUT.
+    skip_patterns:   Optional[str] = Field(default=None, max_length=2000)
 
 
 class ClientHeadingPayload(BaseModel):
@@ -1772,17 +1774,46 @@ def _serialize_dates(row: dict) -> dict:
     return row
 
 
+def _enrich_client_row(row: dict) -> dict:
+    """Attach read-only OCR profile label (code-only extractors)."""
+    from backend.client_ocr import profile_for_code
+    out = _serialize_dates(row)
+    code = str(out.get("code") or "")
+    profile = profile_for_code(code) or "generic"
+    out["ocr_profile"] = profile
+    out["ocr_profile_label"] = {
+        "haibukiya_layout": "専用OCR（灰吹屋レイアウト）",
+        "wald": "専用OCR（ワルドデリカ）",
+        "santoku": "専用OCR（三徳）",
+        "joso": "専用OCR（常総）",
+        "chiba_gunma": "専用OCR（千葉_群馬）",
+        "generic": "汎用（見出し/スキップ設定）",
+    }.get(profile, profile)
+    return out
+
+
 @app.get("/api/db/clients", dependencies=[Depends(_require_api_key)])
 async def list_clients():
-    """Return all registered clients from `ocr_clients` with job counts."""
+    """Return all registered clients from `ocr_clients` with job counts + OCR profile."""
     if not db.is_connected():
         raise HTTPException(status_code=503, detail="Database not connected")
-    return [_serialize_dates(r) for r in db.list_clients(with_counts=True)]
+    return [_enrich_client_row(r) for r in db.list_clients(with_counts=True)]
+
+
+@app.get("/api/db/clients/{client_id}", dependencies=[Depends(_require_api_key)])
+async def get_client(client_id: int):
+    """Read one client including heading/skip settings and OCR profile."""
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    row = db.get_client_by_id(client_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return _enrich_client_row(row)
 
 
 @app.post("/api/db/clients", dependencies=[Depends(_require_api_key)])
 async def create_client(request: Request, payload: ClientPayload):
-    """Create a new client. Body: {name_ja, name_en, code, keywords?, header_row?, heading_columns?}"""
+    """Create a new client (identity + heading/skip settings)."""
     _check_rate_limit(request, "db_write", max_requests=60, window_s=60)
     if not db.is_connected():
         raise HTTPException(status_code=503, detail="Database not connected")
@@ -1800,9 +1831,10 @@ async def create_client(request: Request, payload: ClientPayload):
             keywords=keywords,
             header_row=payload.header_row or 1,
             heading_columns=payload.heading_columns or "",
+            skip_patterns=payload.skip_patterns or "",
         )
         _audit(request, "client_create", f"code={code}")
-        return result
+        return _enrich_client_row(result)
     except Exception:
         logger.exception("Failed to create client code=%s", code)
         raise HTTPException(status_code=500, detail="Failed to create client")
@@ -1810,7 +1842,7 @@ async def create_client(request: Request, payload: ClientPayload):
 
 @app.put("/api/db/clients/{client_id}", dependencies=[Depends(_require_api_key)])
 async def update_client(request: Request, client_id: int, payload: ClientPayload):
-    """Update an existing client."""
+    """Update an existing client (identity + optional heading/skip)."""
     _check_rate_limit(request, "db_write", max_requests=60, window_s=60)
     if not db.is_connected():
         raise HTTPException(status_code=503, detail="Database not connected")
@@ -1828,11 +1860,13 @@ async def update_client(request: Request, client_id: int, payload: ClientPayload
         keywords=keywords,
         header_row=payload.header_row or 1,
         heading_columns=payload.heading_columns or "",
+        skip_patterns=payload.skip_patterns,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Client not found")
     _audit(request, "client_update", f"client_id={client_id}")
-    return {"updated": True, "id": client_id}
+    row = db.get_client_by_id(client_id) or {"id": client_id}
+    return {"updated": True, **_enrich_client_row(row)}
 
 
 @app.put("/api/db/clients/{client_id}/heading-format", dependencies=[Depends(_require_api_key)])

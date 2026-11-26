@@ -425,14 +425,15 @@
                 <th class="sortable" data-col="name_ja" style="width:160px">取引先名 (日本語) <span class="sort-icon">↕</span></th>
                 <th class="sortable" data-col="name_en" style="width:140px">英語表記 <span class="sort-icon">↕</span></th>
                 <th class="sortable" data-col="keywords">検出キーワード <span class="sort-icon">↕</span></th>
-                <th class="sortable" data-col="heading_format" style="min-width:240px">見出しフォーマット設定 <span class="sort-icon">↕</span></th>
-                <th class="sortable" data-col="total_jobs" style="width:105px;text-align:center">発注件数 <span class="sort-icon">↕</span></th>
-                <th class="sortable" data-col="created_at" style="width:140px">登録日時 <span class="sort-icon">↕</span></th>
-                <th style="width:160px;text-align:center">操作</th>
+                <th class="sortable" data-col="heading_format" style="min-width:220px">見出し / スキップ <span class="sort-icon">↕</span></th>
+                <th class="sortable" data-col="ocr_profile" style="width:150px">OCRプロファイル <span class="sort-icon">↕</span></th>
+                <th class="sortable" data-col="total_jobs" style="width:90px;text-align:center">発注件数 <span class="sort-icon">↕</span></th>
+                <th class="sortable" data-col="created_at" style="width:130px">登録日時 <span class="sort-icon">↕</span></th>
+                <th style="width:200px;text-align:center">操作</th>
               </tr>
             </thead>
             <tbody id="clientsSheetBody">
-              <tr><td colspan="9" class="sheet-loading">読み込み中…</td></tr>
+              <tr><td colspan="10" class="sheet-loading">読み込み中…</td></tr>
             </tbody>
           </table>
         </div>
@@ -556,6 +557,13 @@
             <input class="modal-input" id="clientFormHeadingColumns" placeholder="例: 商品コード, 商品名, 規格, 数量, 単価, 金額" />
           </div>
         </div>
+        <div class="modal-field">
+          <label class="modal-label" for="clientFormSkipPatterns">スキップパターン <small>— カンマ/改行区切り（任意）</small></label>
+          <textarea class="modal-input" id="clientFormSkipPatterns" rows="2" placeholder="例: 合計,小計&#10;商品名:合計"></textarea>
+          <small style="color:var(--muted);font-size:11px">この取引先だけに適用。専用OCR（三徳など）はコード側レイアウトを優先します。</small>
+        </div>
+        <div class="modal-field" id="clientFormProfileNote" style="display:none;font-size:12px;color:var(--muted);background:rgba(0,0,0,.04);padding:8px 10px;border-radius:6px">
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn-sm" id="clientFormCancel">キャンセル</button>
@@ -570,8 +578,9 @@
       <div class="modal-title" id="clientHeadingModalTitle">見出しフォーマット設定</div>
       <div class="modal-body">
         <div style="font-size:12px;color:var(--muted);margin-bottom:12px">
-          取引先の注文書・エクセルに合わせて、見出し行番号および列名をカスタマイズまたはテンプレートから選択します。
+          取引先の注文書・エクセルに合わせて、見出し行番号・列名・スキップパターンを設定します。変更はこの取引先のみに適用されます。
         </div>
+        <div id="clientHeadingProfileNote" style="display:none;font-size:12px;margin-bottom:12px;padding:8px 10px;border-radius:6px;background:rgba(37,99,235,.08);color:#1e40af"></div>
         <div class="modal-field">
           <label class="modal-label" for="clientHeadingPreset">プリセットテンプレート</label>
           <select class="modal-input" id="clientHeadingPreset">
@@ -788,6 +797,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=86"></script>
+  <script src="/static/app.js?v=87"></script>
 </body>
 </html>
