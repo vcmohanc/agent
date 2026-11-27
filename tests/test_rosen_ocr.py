@@ -61,7 +61,7 @@ def _sample_lines() -> list:
 
 
 def test_rosen_total_stays_left_of_first_date():
-    """11.5.pdf: 総数 6 sits closer to the 11/5 header than to the 総数 header."""
+    """Real Rosen PDF geometry: date+(曜) midpoints; first day qty must not shift right."""
     lines = [
         _line("商品コード", 22, 80, 68, 80),
         _line("商品名", 22, 70, 79, 90),
@@ -82,18 +82,44 @@ def test_rosen_total_stays_left_of_first_date():
         _line("1パック", 356, 390, 95, 106),
         _line("170.00", 410, 445, 95, 106),
         _line("6", 488, 496, 94, 105),
-        _line("4", 532, 540, 94, 105),
-        _line("2", 622, 630, 94, 105),
+        _line("4", 532, 540, 94, 105),  # under 11/5（木） column centre
+        _line("2", 622, 630, 94, 105),  # under 11/7（土） column centre
     ]
     rows = eng._extract_rosen_rows(lines)
     assert rows is not None
     hdr = rows[0]
     row = rows[1]
     assert row[hdr.index("総数")] == "6"
-    assert row[hdr.index("11/5（木）")] == ""
-    assert row[hdr.index("11/6（金）")] == "4"
-    assert row[hdr.index("11/8（日）")] == "2"
+    assert row[hdr.index("11/5（木）")] == "4"
+    assert row[hdr.index("11/6（金）")] == ""
+    assert row[hdr.index("11/7（土）")] == "2"
+    assert row[hdr.index("11/8（日）")] == ""
     print("test_rosen_total_stays_left_of_first_date: PASSED")
+
+
+def test_rosen_first_date_column_from_pdf_words():
+    """Regression: 11/8（日） qty was landing under 11/9 when anchors used date-number xc only."""
+    pdf = ROOT / "uploads" / "94bd06d9-c8b6-4131-9b6b-3b736243bd32.pdf"
+    if not pdf.exists():
+        print("test_rosen_first_date_column_from_pdf_words: SKIPPED (no pdf)")
+        return
+    lines = eng._hai_lines_from_pdf(str(pdf))
+    rows = eng._extract_rosen_rows(lines)
+    assert rows is not None
+    hdr = rows[0]
+    by_code = {r[0]: r for r in rows[1:]}
+    baby = by_code["4922396000128"]
+    komatsu = by_code["4922396000111"]
+    assert baby[hdr.index("総数")] == "2"
+    assert baby[hdr.index("11/8（日）")] == "2"
+    assert baby[hdr.index("11/9（月）")] == ""
+    assert komatsu[hdr.index("総数")] == "12"
+    assert komatsu[hdr.index("11/8（日）")] == ""
+    assert komatsu[hdr.index("11/9（月）")] == "4"
+    assert komatsu[hdr.index("11/10（火）")] == "4"
+    assert komatsu[hdr.index("11/11（水）")] == "2"
+    assert komatsu[hdr.index("11/12（木）")] == "2"
+    print("test_rosen_first_date_column_from_pdf_words: PASSED")
 
 
 def test_rosen_profile_is_isolated():
@@ -177,6 +203,7 @@ def test_rosen_split_helper():
 
 if __name__ == "__main__":
     test_rosen_total_stays_left_of_first_date()
+    test_rosen_first_date_column_from_pdf_words()
     test_rosen_profile_is_isolated()
     test_rosen_splits_jan_and_maps_columns()
     test_rosen_not_applied_to_other_clients()

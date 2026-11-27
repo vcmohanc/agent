@@ -5690,7 +5690,7 @@ function _renderXlsGrid(sheet) {
   }
   const _xlsClient = (typeof _getXlsSelectedClient === 'function') ? _getXlsSelectedClient() : null;
   const _isChibaGunmaSheet = _isChibaGunmaWeeklyClient(_xlsClient)
-    || /千葉[_・]?群馬|週間発注書/.test(String(sheet.name || ''));
+    || /千葉[_・]?群馬|週間発注書|千葉自動発注書/.test(String(sheet.name || ''));
   // 灰吹屋 / ナショナル / 千葉_群馬週間発注書: hide rows with no qty in any date column.
   const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || '')) || _isChibaGunmaSheet;
   const _shouldHideRow = (rowCells) => {
@@ -6166,6 +6166,7 @@ function _normSkipCellText(s) {
 
 /** Tokens that mean the whole 千葉_群馬 row should be dropped (space/hyphen insensitive). */
 const _CHIBA_GUNMA_SKIP_TOKENS = [
+  '休止',      // bare 休止 in a date/qty cell (also matches 箱休止)
   '箱休止',
   '千葉経由',
   '箱数',
@@ -6177,7 +6178,7 @@ const _CHIBA_GUNMA_SKIP_TOKENS = [
   '発注書を別途',
 ];
 
-/** True when any cell matches 箱休止 / 千葉経由 / 箱数 / ピノファーム FAX note, etc. */
+/** True when any cell matches 休止 / 箱休止 / 千葉経由 / 箱数 / ピノファーム FAX note, etc. */
 function _chibaGunmaShouldSkipRow(rowCells) {
   const cells = (rowCells || []).map(c => _normSkipCellText(c)).filter(Boolean);
   if (!cells.length) return false;

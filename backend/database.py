@@ -1912,7 +1912,7 @@ def _migrate():
         cur.execute(
             """
             UPDATE ocr_clients
-               SET skip_patterns = '箱休止,千葉経由,箱数,ピノファーム,別途FAX'
+               SET skip_patterns = '休止,箱休止,千葉経由,箱数,ピノファーム,別途FAX'
              WHERE code = 'chiba santoku'
                 OR name_ja LIKE '%千葉_群馬週間発注書%'
                 OR name_ja LIKE '%千葉・群馬週間発注書%'

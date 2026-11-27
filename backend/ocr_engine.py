@@ -2732,10 +2732,216 @@ def _hai_lines_from_pdf(pdf_path: str) -> list:
 # ---------------------------------------------------------------------------
 
 _CHIBA_GUNMA_LEFT_FIXED = ["商品名", "産地", "規格"]
+# 千葉自動発注書 (format B): 品目 | 単位 | 月火水木金土
+_CHIBA_JIDO_HEADERS = ["品目", "単位", "月", "火", "水", "木", "金", "土"]
+_CHIBA_JIDO_WEEKDAYS = ["月", "火", "水", "木", "金", "土"]
+_CHIBA_JIDO_UNIT_RE = re.compile(r"^(?:[CcＣｃ][SsＳｓ]|[PpＰｐ][CcＣｃ])$")
 _CHIBA_GUNMA_SPEC_RE = re.compile(
     r"\d+[袋箱個玉束本p]|パック|ケース|入り", re.IGNORECASE
 )
 _CHIBA_GUNMA_QTY_RE = re.compile(r"^\d{1,5}$")
+# Drop suspended / logistics note rows (休止 also covers 箱休止).
+_CHIBA_GUNMA_SKIP_RE = re.compile(
+    r"休止|千葉経由|箱数|ピノファーム|別途\s*FAX|発注書を別途",
+    re.IGNORECASE,
+)
+
+
+def _chiba_gunma_should_skip_row(cells: list) -> bool:
+    """True when any cell is 休止 / 箱休止 / 千葉経由 / 箱数 / ピノファーム note."""
+    for cell in cells or []:
+        compact = _hai_compact(str(cell or ""))
+        if compact and _CHIBA_GUNMA_SKIP_RE.search(compact):
+            return True
+    return False
+
+
+def _chiba_jido_norm_unit(text: str) -> str:
+    c = _hai_compact(text or "")
+    if re.fullmatch(r"[CcＣｃ][SsＳｓ]", c):
+        return "CS"
+    if re.fullmatch(r"[PpＰｐ][CcＣｃ]", c):
+        return "PC"
+    return (text or "").strip()
+
+
+def _looks_like_chiba_jido(lines: list, text: str = "") -> bool:
+    """Detect 千葉自動発注書 layout (品目/単位), not 商品名/産地/規格."""
+    blob = text or ""
+    if not blob:
+        blob = " ".join(str((ln or {}).get("text") or "") for ln in (lines or []))
+    if "千葉自動発注書" in blob:
+        return True
+    has_himoku = "品目" in blob
+    has_tani = "単位" in blob
+    # Format A uses 産地 + 規格 column headers; format B does not.
+    if has_himoku and has_tani and "産地" not in blob:
+        return True
+    if has_himoku and has_tani and "商品名" not in blob:
+        return True
+    return False
+
+
+def _extract_chiba_jido_rows(lines: list) -> Optional[list]:
+    """千葉自動発注書: 品目 | 単位 | 月 | 火 | 水 | 木 | 金 | 土.
+
+    Skip 休止 rows and blank hotel/sub rows. Does not emit 総計.
+    """
+    items = _hai_items(lines)
+    if not items:
+        return None
+
+    # Weekday header glyphs (月…土) are the column anchors for format B.
+    wd_hits = []
+    for it in items:
+        c = _hai_compact(it["text"] or "")
+        if c in _CHIBA_JIDO_WEEKDAYS:
+            wd_hits.append({"wd": c, "xc": it["xc"], "y": it["y"], "h": it["h"]})
+    if len(wd_hits) < 4:
+        return None
+
+    _y_bk: dict = {}
+    for it in wd_hits:
+        bk = round(it["y"] / 15) * 15
+        _y_bk[bk] = _y_bk.get(bk, 0) + 1
+    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
+    HDR_TOL = 18.0
+    hdr_band = [it for it in wd_hits if abs(it["y"] - hdr_y) <= HDR_TOL]
+    # Prefer one anchor per weekday, left→right.
+    anchors: list = []
+    seen = set()
+    for it in sorted(hdr_band, key=lambda a: a["xc"]):
+        if it["wd"] in seen:
+            continue
+        seen.add(it["wd"])
+        anchors.append(it)
+    if len(anchors) < 4:
+        return None
+
+    # Ensure weekday order 月…土 when all six are present; otherwise keep x-order labels.
+    by_wd = {a["wd"]: a for a in anchors}
+    if all(w in by_wd for w in _CHIBA_JIDO_WEEKDAYS):
+        anchors = [by_wd[w] for w in _CHIBA_JIDO_WEEKDAYS]
+    day_labels = [a["wd"] for a in anchors]
+
+    unit_hdr = next(
+        (it for it in items if _hai_compact(it["text"] or "") == "単位" and abs(it["y"] - hdr_y) <= 30),
+        None,
+    )
+    unit_xc = float(unit_hdr["xc"]) if unit_hdr else (anchors[0]["xc"] - 60)
+
+    first_day_xc = anchors[0]["xc"]
+    last_day_xc = anchors[-1]["xc"]
+    if len(anchors) >= 2:
+        pitches = [anchors[i + 1]["xc"] - anchors[i]["xc"] for i in range(len(anchors) - 1)]
+        pitch = sorted(pitches)[len(pitches) // 2]
+    else:
+        pitch = 50.0
+
+    left_cut = first_day_xc - 12
+    right_cut = last_day_xc + pitch * 0.55
+    unit_left = unit_xc - 35
+    unit_right = min(left_cut - 2, unit_xc + 35)
+
+    date_bounds = [left_cut]
+    for i in range(len(anchors) - 1):
+        date_bounds.append((anchors[i]["xc"] + anchors[i + 1]["xc"]) / 2.0)
+    date_bounds.append(right_cut)
+
+    def _day_col(xc_val: float) -> int:
+        return min(range(len(anchors)), key=lambda i: abs(anchors[i]["xc"] - xc_val))
+
+    hdr_bottom = hdr_y + HDR_TOL
+    skip_hdr = {"品目", "単位", "総計", "月", "火", "水", "木", "金", "土"}
+    body = [
+        it for it in items
+        if it["y"] > hdr_bottom
+        and _hai_compact(it["text"] or "") not in skip_hdr
+        and not _rosen_date_label(it["text"])
+    ]
+    if not body:
+        return None
+
+    body_sorted = sorted(body, key=lambda a: a["y"])
+    # Keep hotel/sub rows (≈16–18pt below) out of the parent product cluster.
+    gap = 12.0
+    clusters: list = []
+    cur = [body_sorted[0]]
+    for it in body_sorted[1:]:
+        if it["y"] - cur[-1]["y"] <= gap:
+            cur.append(it)
+        else:
+            clusters.append(cur)
+            cur = [it]
+    clusters.append(cur)
+
+    # Always emit the requested schema: 品目, 単位, 月…土
+    header = list(_CHIBA_JIDO_HEADERS)
+    sheet_rows = [header]
+    # Map extracted weekday anchors onto fixed header indices.
+    wd_to_idx = {w: i for i, w in enumerate(_CHIBA_JIDO_WEEKDAYS)}
+    anchor_to_hdr = []
+    for a in anchors:
+        anchor_to_hdr.append(2 + wd_to_idx.get(a["wd"], 0))
+
+    def _put(cells, idx, val):
+        val = (val or "").strip()
+        if not val or idx < 0 or idx >= len(cells):
+            return
+        cells[idx] = f"{cells[idx]} {val}".strip() if cells[idx] else val
+
+    def _day_hdr_idx(xc_val: float) -> int:
+        ai = _day_col(xc_val)
+        return anchor_to_hdr[ai] if ai < len(anchor_to_hdr) else 2
+
+    for cl in clusters:
+        cells = [""] * len(header)
+        name_bits: list = []
+        for it in sorted(cl, key=lambda a: (a["y"], a["xc"])):
+            t = it["text"].strip()
+            if not t:
+                continue
+            xc = it["xc"]
+            compact = _hai_compact(t)
+            if "休止" in compact:
+                _put(cells, _day_hdr_idx(xc), t)
+                continue
+            if unit_left <= xc <= unit_right or _CHIBA_JIDO_UNIT_RE.match(compact):
+                if not cells[1]:
+                    cells[1] = _chiba_jido_norm_unit(t)
+                continue
+            if xc >= left_cut:
+                # Ignore trailing 総計 numbers to the right of the Sat column.
+                if xc > right_cut:
+                    continue
+                _put(cells, _day_hdr_idx(xc), t)
+                continue
+            # Left of unit / dates → 品目 (ignore empty spacer glyphs).
+            if compact and not re.fullmatch(r"[\u3000\s]+", t):
+                name_bits.append(t.strip())
+
+        if name_bits:
+            name = re.sub(r"\s+", " ", " ".join(name_bits)).strip()
+            name = re.sub(r"^[\u3000\s]+", "", name)
+            cells[0] = name
+
+        if not cells[0].strip():
+            continue
+        # Header residue
+        if _hai_compact(cells[0]) in ("品目", "単位", "品目単位"):
+            continue
+        if _chiba_gunma_should_skip_row(cells):
+            continue
+        # Blank hotel/sub rows: unit only, no day qty.
+        day_vals = cells[2:]
+        if not any(str(v).strip() for v in day_vals):
+            continue
+        sheet_rows.append(cells)
+
+    if len(sheet_rows) <= 1:
+        return None
+    logger.info("千葉自動発注書 OCR: extracted %d rows", len(sheet_rows) - 1)
+    return sheet_rows
 
 
 def _chiba_gunma_content_role(text: str) -> str:
@@ -2927,6 +3133,8 @@ def _extract_chiba_gunma_rows(lines: list) -> Optional[list]:
 
         if not cells[0].strip():
             continue
+        if _chiba_gunma_should_skip_row(cells):
+            continue
         sheet_rows.append(cells)
 
     if len(sheet_rows) <= 1:
@@ -2973,8 +3181,11 @@ def _chiba_gunma_from_docling(output: dict):
         for ri in range(date_row_idx + 1, len(data)):
             row_strs = [str(c or "").strip() for c in (data[ri] or [])]
             out_row = [row_strs[ci] if ci < len(row_strs) else "" for ci in all_idxs]
-            if any(v for v in out_row):
-                body.append(out_row)
+            if not any(v for v in out_row):
+                continue
+            if _chiba_gunma_should_skip_row(out_row):
+                continue
+            body.append(out_row)
         if body:
             logger.info("千葉_群馬 OCR: extracted %d rows from Docling table (date_row=%d)",
                         len(body), date_row_idx)
@@ -2983,34 +3194,50 @@ def _chiba_gunma_from_docling(output: dict):
 
 
 def _attach_chiba_gunma_sheet(output: dict, client_data: Optional[dict]) -> None:
+    """Route format A (商品名/産地/規格) vs format B (千葉自動発注書 品目/単位/月…土)."""
     rows = None
+    sheet_name = "千葉_群馬 OCR"
+    fused = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
     pdf_path = str(output.get("_hai_pdf") or "")
-    if pdf_path:
-        pdf_lines = _hai_lines_from_pdf(pdf_path)
-        logger.debug("千葉_群馬 OCR: pdf_lines=%d from %s", len(pdf_lines), pdf_path)
-        if pdf_lines:
-            rows = _extract_chiba_gunma_rows(pdf_lines)
-            if rows:
-                logger.info("千葉_群馬 OCR: extracted %d rows from PDF text layer", len(rows) - 1)
-            else:
-                logger.debug("千葉_群馬 OCR: PDF text-layer extraction returned None, trying paddle")
-    if not rows:
-        ocr_lines = (output.get("paddle") or {}).get("lines") or []
-        logger.debug("千葉_群馬 OCR: paddle lines=%d", len(ocr_lines))
-        if ocr_lines:
-            rows = _extract_chiba_gunma_rows(ocr_lines)
-            if rows:
-                logger.info("千葉_群馬 OCR: extracted %d rows from paddle OCR", len(rows) - 1)
-            else:
-                logger.debug("千葉_群馬 OCR: paddle extraction returned None, trying Docling table")
-    if not rows:
+    pdf_lines = _hai_lines_from_pdf(pdf_path) if pdf_path else []
+    ocr_lines = (output.get("paddle") or {}).get("lines") or []
+    is_jido = _looks_like_chiba_jido(pdf_lines or ocr_lines, fused)
+
+    def _try_extract(lines: list, label: str) -> Optional[list]:
+        if not lines:
+            return None
+        if is_jido or _looks_like_chiba_jido(lines, fused):
+            got = _extract_chiba_jido_rows(lines)
+            if got:
+                logger.info("千葉自動発注書 OCR: extracted %d rows from %s", len(got) - 1, label)
+                return got
+            # Do not fall back to format A on a jido sheet — it mangles 品目/単位.
+            if is_jido or _looks_like_chiba_jido(lines, fused):
+                return None
+        got = _extract_chiba_gunma_rows(lines)
+        if got:
+            logger.info("千葉_群馬 OCR: extracted %d rows from %s", len(got) - 1, label)
+        return got
+
+    if pdf_lines:
+        rows = _try_extract(pdf_lines, "PDF text layer")
+    if not rows and ocr_lines:
+        rows = _try_extract(ocr_lines, "paddle OCR")
+    if not rows and not is_jido:
         rows = _chiba_gunma_from_docling(output)
         if not rows:
             logger.warning("千葉_群馬 OCR: all three extraction paths returned None")
     if not rows:
+        if is_jido:
+            logger.warning("千葉自動発注書 OCR: extraction returned None")
         return
+
+    if rows and rows[0][:2] == ["品目", "単位"]:
+        sheet_name = "千葉自動発注書 OCR"
+
     output.setdefault("custom_sheets", []).insert(
-        0, {"name": "千葉_群馬 OCR", "rows": rows, "headerIdx": 0, "hasHeader": True}
+        0, {"name": sheet_name, "rows": rows, "headerIdx": 0, "hasHeader": True,
+            "clientHeaders": list(rows[0])}
     )
     headers = rows[0]
     output["chiba_gunma_extracted_rows"] = [
@@ -3081,12 +3308,20 @@ def _rosen_split_code_name(blob: str) -> tuple:
 
 
 def _rosen_pair_date_weekdays(hdr_items: list) -> list:
+    """Pair M/D headers with nearby weekday glyphs.
+
+    When 11/8 and (日) are separate PDF words, the printed day *column* sits
+    between them. Using only the date-number xc shifts every qty one day right
+    (first date empty, values under the next weekday). Anchor xc is the
+    midpoint of the date+weekday pair whenever both are found.
+    """
     dated = []
     used = set()
     for i, it in enumerate(hdr_items):
         lbl = _rosen_date_label(it["text"])
         if not lbl:
             continue
+        xc = float(it["xc"])
         if "（" not in lbl:
             for j, other in enumerate(hdr_items):
                 if j == i or j in used:
@@ -3099,8 +3334,9 @@ def _rosen_pair_date_weekdays(hdr_items: list) -> list:
                 if wd and wd in "月火水木金土日":
                     lbl = f"{lbl}（{wd}）"
                     used.add(j)
+                    xc = (float(it["xc"]) + float(other["xc"])) / 2.0
                     break
-        dated.append({"xc": it["xc"], "label": lbl, "y": it["y"]})
+        dated.append({"xc": xc, "label": lbl, "y": it["y"]})
     return dated
 
 
@@ -3203,16 +3439,12 @@ def _extract_rosen_rows(lines: list) -> Optional[list]:
         "total": _avg_or("total"),
     }
 
-    date_bounds = [-float("inf")]
-    for i in range(len(date_anchors) - 1):
-        date_bounds.append((date_anchors[i]["xc"] + date_anchors[i + 1]["xc"]) / 2.0)
-    date_bounds.append(float("inf"))
-
     def _date_col(xc_val: float) -> int:
-        for i in range(len(date_anchors)):
-            if date_bounds[i] <= xc_val < date_bounds[i + 1]:
-                return i
-        return 0
+        """Nearest printed day column (date+weekday centre), not half-gap bounds."""
+        return min(
+            range(len(date_anchors)),
+            key=lambda i: abs(float(date_anchors[i]["xc"]) - float(xc_val)),
+        )
 
     body = [
         it for it in items
