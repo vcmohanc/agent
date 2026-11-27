@@ -75,6 +75,7 @@ function _clientOcrProfileLabel(clientOrCode) {
     rosen: '専用OCR（ローゼン）',
     joso: '専用OCR（常総）',
     chiba_gunma: '専用OCR（千葉_群馬）',
+    nanohana: '専用OCR（なのはな）',
     generic: '汎用（見出し/スキップ設定）',
   })[profile] || profile;
 }
@@ -4487,27 +4488,32 @@ function _applyClientHeadingToSheet(sheet, client) {
   // 灰吹屋 / ローゼン: client config owns the fixed left columns only.
   // Keep this sheet's date headers so another week's template cannot cover
   // 入り数/原価/総数 or the delivery quantities.
-  if (_isHaibukiyaClient(client) || _isRosenClient(client)) {
+  // なのはな: trust OCR headers (注文No|商品名|規格容量|納入価格|date|C / P|総数).
+  if (_isHaibukiyaClient(client) || _isRosenClient(client) || _isNanohanaClient(client)) {
     const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
     const rowHdr = Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx].map(c => String(c || '')) : [];
-    const fixedCols = cols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
-    const nFixed = fixedCols.length;
-    // Width follows the sheet, not a longer stale template with another week.
-    const maxCols = Math.max(rowHdr.length, ...(sheet.rows || []).map(r => r.length), nFixed);
-    const merged = [];
-    for (let ci = 0; ci < maxCols; ci++) {
-      if (ci < nFixed && fixedCols[ci]) {
-        merged.push(_formatHeadingWithDate(fixedCols[ci], sheet));
-      } else if (rowHdr[ci]) {
-        merged.push(_formatHeadingWithDate(String(rowHdr[ci]), sheet));
-      } else {
-        merged.push('');
+    if (_isNanohanaClient(client) && rowHdr[0] === '注文No' && rowHdr.includes('date')) {
+      sheet.clientHeaders = rowHdr.map(c => String(c || ''));
+    } else {
+      const fixedCols = cols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
+      const nFixed = fixedCols.length;
+      // Width follows the sheet, not a longer stale template with another week.
+      const maxCols = Math.max(rowHdr.length, ...(sheet.rows || []).map(r => r.length), nFixed);
+      const merged = [];
+      for (let ci = 0; ci < maxCols; ci++) {
+        if (ci < nFixed && fixedCols[ci]) {
+          merged.push(_formatHeadingWithDate(fixedCols[ci], sheet));
+        } else if (rowHdr[ci]) {
+          merged.push(_formatHeadingWithDate(String(rowHdr[ci]), sheet));
+        } else {
+          merged.push('');
+        }
       }
+      while (merged.length && !merged[merged.length - 1]) merged.pop();
+      sheet.clientHeaders = merged;
     }
-    while (merged.length && !merged[merged.length - 1]) merged.pop();
-    sheet.clientHeaders = merged;
     if (!sheet.headingBaseDate) {
-      const iso = _detectSheetInitialIsoDate({ ...sheet, clientHeaders: merged, headingBaseDate: null });
+      const iso = _detectSheetInitialIsoDate({ ...sheet, clientHeaders: sheet.clientHeaders, headingBaseDate: null });
       if (iso) sheet.headingBaseDate = iso;
     }
   } else {
@@ -5690,7 +5696,7 @@ function _renderXlsGrid(sheet) {
   }
   const _xlsClient = (typeof _getXlsSelectedClient === 'function') ? _getXlsSelectedClient() : null;
   const _isChibaGunmaSheet = _isChibaGunmaWeeklyClient(_xlsClient)
-    || /千葉[_・]?群馬|週間発注書|千葉自動発注書/.test(String(sheet.name || ''));
+    || /千葉[_・]?群馬|週間発注書/.test(String(sheet.name || ''));
   // 灰吹屋 / ナショナル / 千葉_群馬週間発注書: hide rows with no qty in any date column.
   const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || '')) || _isChibaGunmaSheet;
   const _shouldHideRow = (rowCells) => {
@@ -6136,7 +6142,14 @@ function _clientOcrProfile(client) {
   if (code === 'rosen') return 'rosen';
   if (code === 'joso' || code === 'jososeikyo') return 'joso';
   if (code === 'chiba santoku' || code === 'chiba_santoku' || /^chiba[_-]?gunma$/.test(code)) return 'chiba_gunma';
+  if (code === 'nanohana') return 'nanohana';
   return 'generic';
+}
+
+function _isNanohanaClient(client) {
+  if (!client) return false;
+  if (_clientOcrProfile(client) === 'nanohana') return true;
+  return /なのはな|nanohana/i.test(`${client.code || ''} ${client.name_ja || ''}`);
 }
 
 function _isHaibukiyaClient(client) {
@@ -6714,97 +6727,137 @@ function _buildClientExtractedSheet(sheets, client) {
   };
 }
 
+function _nanohanaNorm(s) {
+  return String(s || '').normalize('NFKC').replace(/[\s\u3000]+/g, '');
+}
+
+function _nanohanaIsCpHeader(cell) {
+  return /^C\/P$/i.test(_nanohanaNorm(cell).replace(/Ｃ/g, 'C').replace(/Ｐ/g, 'P'));
+}
+
+function _nanohanaFormatDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s === '納品日' || s === '下記の通り') return '';
+  const m = s.replace(/年/g, '/').replace(/月/g, '/').replace(/日/g, '')
+    .match(/(?:(\d{4})[/-])?(\d{1,2})\s*[/／]\s*(\d{1,2})/);
+  if (!m) return s;
+  return `${parseInt(m[2], 10)}/${parseInt(m[3], 10)}`;
+}
+
+function _nanohanaNumStr(val) {
+  const t = String(val || '').trim();
+  return /^\d+\.0+$/.test(t) ? t.split('.')[0] : t;
+}
+
+function _nanohanaCpValue(cells) {
+  const parts = (cells || []).map(c => _nanohanaNumStr(c)).filter(Boolean);
+  if (!parts.length) return '';
+  if (parts.length >= 2 && /^[／/]$/.test(parts[0]) && /^\d+(?:\.\d+)?$/.test(parts[1])) {
+    return `/ ${parts[1]}`;
+  }
+  const joined = parts.join(' ');
+  return /^[／/]$/.test(joined) ? '' : joined;
+}
+
 function _buildNanohanaExtractedSheet(sheets) {
-  const mainSheet = sheets.find(s => s.name !== 'Full Text') || sheets[0];
+  // Prefer backend OCR sheet when already extracted.
+  const backend = (sheets || []).find(s => s && /なのはな\s*OCR/.test(String(s.name || '')));
+  if (backend && Array.isArray(backend.rows) && backend.rows.length > 1
+      && backend.rows[0]?.[0] === '注文No' && backend.rows[0]?.[4] === 'date') {
+    const hdr = backend.rows[0].map(c => String(c || ''));
+    return {
+      name: 'なのはな発注書',
+      rows: backend.rows.map(r => (r || []).map(c => String(c ?? ''))),
+      hasHeader: true,
+      headerIdx: 0,
+      customHeaders: [],
+      clientHeaders: hdr.slice(),
+      clientHeadingId: backend.clientHeadingId != null ? backend.clientHeadingId : null,
+    };
+  }
+
+  const mainSheet = (sheets || []).find(s => s && s.name !== 'Full Text' && !/なのはな\s*OCR/.test(String(s.name || '')))
+    || (sheets || [])[0];
   if (!mainSheet || !mainSheet.rows || mainSheet.rows.length < 3) return null;
   const rows = mainSheet.rows;
 
-  // Find lower header row: contains "注文No" and "商品名"
   let hdrIdx = -1;
-  for (let i = 0; i < Math.min(rows.length, 30); i++) {
-    const rStr = rows[i].map(c => String(c || '')).join('');
-    if ((rStr.includes('注文No') || rStr.includes('注文Ｎｏ')) && rStr.includes('商品名')) {
+  for (let i = 0; i < Math.min(rows.length, 40); i++) {
+    const rStr = _nanohanaNorm((rows[i] || []).map(c => String(c || '')).join(''));
+    if ((rStr.includes('注文No') || rStr.includes('注文№') || rStr.includes('注文番号')) && rStr.includes('商品名')) {
       hdrIdx = i; break;
     }
   }
   if (hdrIdx < 0) return null;
 
-  const hdrRow  = rows[hdrIdx].map(c => String(c || '').trim());
-  const dateRow = hdrIdx > 0 ? rows[hdrIdx - 1].map(c => String(c || '').trim()) : [];
+  const hdrRow = (rows[hdrIdx] || []).map(c => String(c || '').trim());
+  const dateRow = hdrIdx > 0 ? (rows[hdrIdx - 1] || []).map(c => String(c || '').trim()) : [];
 
   const findCol = (...terms) => {
     for (let ci = 0; ci < hdrRow.length; ci++) {
-      if (terms.some(t => hdrRow[ci].includes(t))) return ci;
+      const n = _nanohanaNorm(hdrRow[ci]);
+      if (terms.some(t => n.includes(_nanohanaNorm(t)))) return ci;
     }
     return -1;
   };
-  const colOrderNo = findCol('注文No', '注文Ｎｏ', '注文no');
-  const colToku    = findCol('特価');
-  const colName    = findCol('商品名');
-  const colSpec    = findCol('規格容量', '規格・容量', '規格/容量');
-  const colPrice   = findCol('納入価格', '仕入価格');
-  const colIrisu   = findCol('入数');
+  const colOrderNo = findCol('注文No', '注文№', '注文No.');
+  const colName = findCol('商品名');
+  const colSpec = findCol('規格容量', '規格・容量');
+  const colPrice = findCol('納入価格', '仕入価格');
   if (colOrderNo < 0 || colName < 0) return null;
 
-  // Identify C/P + 総数 column pairs from header row
   const pairs = [];
   for (let ci = 0; ci < hdrRow.length; ci++) {
-    const v = hdrRow[ci];
-    if (v === 'C/P' || v === 'C／P' || v === 'CP' || v === 'Ｃ／Ｐ' || v === 'C / P') {
-      const nci = ci + 1;
-      if (nci < hdrRow.length && hdrRow[nci].includes('総数')) {
-        // Date is in dateRow at the C/P column position (or one before if merged)
-        let dateLabel = (dateRow[ci] || '').trim();
-        if (!dateLabel && ci > 0) dateLabel = (dateRow[ci - 1] || '').trim();
-        pairs.push({ cpCol: ci, qtyCol: nci, dateLabel });
-        ci = nci;
-      }
+    if (!_nanohanaIsCpHeader(hdrRow[ci])) continue;
+    let qtyCi = -1;
+    for (let nj = ci + 1; nj < Math.min(hdrRow.length, ci + 5); nj++) {
+      if (_nanohanaNorm(hdrRow[nj]).includes('総数')) { qtyCi = nj; break; }
     }
+    if (qtyCi < 0) continue;
+    let dateLabel = '';
+    for (let di = ci; di <= qtyCi; di++) {
+      dateLabel = _nanohanaFormatDate(dateRow[di] || '');
+      if (dateLabel) break;
+    }
+    if (!dateLabel && ci > 0) dateLabel = _nanohanaFormatDate(dateRow[ci - 1] || '');
+    pairs.push({ cpCol: ci, qtyCol: qtyCi, dateLabel });
+    ci = qtyCi;
   }
-  if (pairs.length === 0) return null;
 
-  // Keep only pairs where the date header is a real date (not empty / not 納品日)
-  const isDateStr = s => s !== '' && s !== '納品日' && !/^[\s/]+$/.test(s);
-  const activePairs = pairs.filter(p => isDateStr(p.dateLabel));
-  if (activePairs.length === 0) return null;
-
-  const fixedCols = [
-    { idx: colOrderNo, label: '注文No.' },
-    { idx: colToku,    label: '特価' },
-    { idx: colName,    label: '商品名' },
-    { idx: colSpec,    label: '規格容量' },
-    { idx: colPrice,   label: '納入価格' },
-    { idx: colIrisu,   label: '入数' },
-  ].filter(c => c.idx >= 0);
-
-  // Upper row: blank for most fixed cols, 納品日 above 規格容量, then date labels
-  const upperRow = fixedCols.map(c => c.label === '規格容量' ? '納品日' : '');
-  activePairs.forEach(p => { upperRow.push(p.dateLabel); upperRow.push(''); });
-
-  // Lower row: fixed column labels + C/P + 総数 for each active date
-  const lowerRow = fixedCols.map(c => c.label);
-  activePairs.forEach(() => { lowerRow.push('C/P'); lowerRow.push('総数'); });
-
-  const outRows = [upperRow, lowerRow];
+  const outHdr = ['注文No', '商品名', '規格容量', '納入価格', 'date', 'C / P', '総数'];
+  const outRows = [outHdr];
 
   for (let ri = hdrIdx + 1; ri < rows.length; ri++) {
-    const row = rows[ri].map(c => String(c || ''));
+    const row = (rows[ri] || []).map(c => String(c || '').trim());
     const orderVal = (row[colOrderNo] || '').trim();
     if (!orderVal || !/^\d/.test(orderVal)) continue;
-    const outRow = fixedCols.map(c => row[c.idx] || '');
-    activePairs.forEach(p => { outRow.push(row[p.cpCol] || ''); outRow.push(row[p.qtyCol] || ''); });
-    outRows.push(outRow);
+    const name = (row[colName] || '').trim();
+    if (!name) continue;
+    const spec = colSpec >= 0 ? (row[colSpec] || '') : '';
+    const price = colPrice >= 0 ? (row[colPrice] || '') : '';
+    const orderClean = orderVal.replace(/\s+/g, '');
+
+    if (pairs.length) {
+      for (const p of pairs) {
+        const cpVal = _nanohanaCpValue(row.slice(p.cpCol, p.qtyCol));
+        const qtyVal = _nanohanaNumStr(row[p.qtyCol] || '');
+        if (!cpVal && !qtyVal) continue;
+        outRows.push([orderClean, name, spec, _nanohanaNumStr(price), p.dateLabel || '', cpVal, qtyVal]);
+      }
+    } else {
+      outRows.push([orderClean, name, spec, _nanohanaNumStr(price), '', '', '']);
+    }
   }
 
-  if (outRows.length <= 2) return null;
+  if (outRows.length <= 1) return null;
 
   return {
     name: 'なのはな発注書',
     rows: outRows,
     hasHeader: true,
-    headerIdx: 1,
+    headerIdx: 0,
     customHeaders: [],
-    clientHeaders: [],
+    clientHeaders: outHdr.slice(),
     clientHeadingId: null,
   };
 }
@@ -6916,12 +6969,20 @@ async function openOrderPreview(jobId, filename) {
   // Inject extracted sheet as first tab: なのはな uses special multi-date extraction; other clients use heading_columns config
   {
     const jobMeta2 = Array.isArray(_orderAllJobs) ? _orderAllJobs.find(j => j.job_id === jobId) : null;
+    const detectedClientId2 = clientSelectEl ? clientSelectEl.value : '';
+    const detectedClient2 = detectedClientId2
+      ? _xlsAllClients.find(c => String(c.id) === String(detectedClientId2))
+      : null;
     const isNanohana =
+      _isNanohanaClient(detectedClient2) ||
       (jobMeta2?.client_name_ja || '').includes('なのはな') ||
       (result.fused_text || result.text || '').includes('なのはな');
     if (isNanohana) {
       const nanoSheet = _buildNanohanaExtractedSheet(_xlsSheets);
-      if (nanoSheet) _xlsSheets.unshift(nanoSheet);
+      if (nanoSheet) {
+        if (detectedClient2 && detectedClient2.id != null) nanoSheet.clientHeadingId = detectedClient2.id;
+        _xlsSheets.unshift(nanoSheet);
+      }
     } else {
       const detectedClientId = clientSelectEl ? clientSelectEl.value : '';
       if (detectedClientId) {
@@ -8578,16 +8639,19 @@ function renderResults(res, opts = {}) {
     let _ocrCols = null, _ocrDataRows = null;
 
     // Priority 1: paddle_extracted_rows — bbox-based alignment (best for image/PDF)
-    // 灰吹屋: prefer keys from the extracted rows (document week),
-    // not a stale client template that hard-codes another calendar week.
+    // 灰吹屋 / なのはな: prefer keys from the extracted rows.
     if (Array.isArray(res.paddle_extracted_rows) && res.paddle_extracted_rows.length > 0) {
       let allKeys;
-      if (_isHaibukiyaClient(activeClient)) {
+      if (_isHaibukiyaClient(activeClient) || _isNanohanaClient(activeClient)) {
         // OCR keys only — do not merge client template week dates (duplicates).
         allKeys = [];
         res.paddle_extracted_rows.forEach(row => {
           Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); });
         });
+        if (_isNanohanaClient(activeClient)) {
+          const prefer = ['注文No', '商品名', '規格容量', '納入価格', 'date', 'C / P', '総数'];
+          allKeys = prefer.filter(k => allKeys.includes(k)).concat(allKeys.filter(k => !prefer.includes(k)));
+        }
       } else {
         const fixed = _clientCols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
         const templateDates = _clientCols.filter(c => _parseWeekdayHeadingToken(c) || _isDateColumn(c));

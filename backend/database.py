@@ -1113,6 +1113,36 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
+    # なのはな: 注文No|商品名|規格容量|納入価格|date|C / P|総数
+    if "nanohana_extracted_rows" in result and _client_is_nanohana(client_pub):
+        nano_rows = result.get("nanohana_extracted_rows") or []
+        if isinstance(nano_rows, list):
+            result["paddle_extracted_rows"] = nano_rows
+            nano_cols = list(nano_rows[0].keys()) if nano_rows else [
+                "注文No", "商品名", "規格容量", "納入価格", "date", "C / P", "総数"
+            ]
+            for tbl in result.get("tables") or []:
+                if isinstance(tbl, dict):
+                    tbl["client_extracted_rows"] = nano_rows
+                    tbl["client_headers"] = list(nano_cols)
+                    tbl["client_header_found_at"] = 0
+            custom_sheets = result.get("custom_sheets")
+            if isinstance(custom_sheets, list):
+                for sheet in custom_sheets:
+                    if not isinstance(sheet, dict):
+                        continue
+                    name = str(sheet.get("name") or "")
+                    if "なのはな" not in name:
+                        continue
+                    rows = sheet.get("rows")
+                    if isinstance(rows, list) and rows:
+                        sheet_cols = [str(c) for c in (rows[0] or [])]
+                        if sheet_cols:
+                            sheet["clientHeaders"] = sheet_cols
+                            sheet["clientHeadingId"] = client_pub["id"]
+                            sheet["hasHeader"] = True
+                            sheet["headerIdx"] = 0
+
     return result
 
 
@@ -1142,6 +1172,18 @@ def _client_is_chiba_gunma(client: Optional[dict]) -> bool:
     """千葉_群馬 / 三徳 layout."""
     from backend.client_ocr import client_ocr_profile
     return client_ocr_profile(client) == "chiba_gunma"
+
+
+def _client_is_nanohana(client: Optional[dict]) -> bool:
+    """なのはな layout."""
+    from backend.client_ocr import client_ocr_profile
+    if client_ocr_profile(client) == "nanohana":
+        return True
+    if not isinstance(client, dict):
+        return False
+    code = str(client.get("code") or "").lower().strip()
+    name = str(client.get("name_ja") or "")
+    return code == "nanohana" or "なのはな" in name
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
@@ -1947,6 +1989,20 @@ def _migrate():
                     OR TRIM(heading_columns) = ''
                     OR REPLACE(heading_columns, ' ', '') = '商品コード,商品名,規格,数量,単価'
                )
+            """
+        )
+        # なのはな: long-form Excel columns (skip empty C/P・総数 bands).
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '注文No, 商品名, 規格容量, 納入価格, date, C / P, 総数',
+                   keywords = CASE
+                       WHEN keywords IS NULL OR keywords = '' OR keywords NOT LIKE '%なのはな%'
+                       THEN 'なのはな,菜の花,nanohana,なのはな生活協同組合'
+                       ELSE keywords
+                   END
+             WHERE code = 'nanohana'
             """
         )
         _seed_clients(cur)

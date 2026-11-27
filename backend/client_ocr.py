@@ -37,6 +37,7 @@ CLIENT_OCR_PROFILES: dict[str, str] = {
     "fusui_project": "fusui",
     "chiba santoku": "chiba_gunma",
     "chiba_gunma":   "chiba_gunma",
+    "nanohana": "nanohana",
 }
 
 KNOWN_CLIENT_CODES = frozenset(CLIENT_OCR_PROFILES.keys())

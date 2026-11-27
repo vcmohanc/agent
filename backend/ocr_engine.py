@@ -728,6 +728,199 @@ def _find_header_row(cleaned_rows: list, client_cols: list, hint: int = 0) -> in
     return best_idx if best_score >= 0.3 else hint
 
 
+_NANOHANA_HEADERS = ["注文No", "商品名", "規格容量", "納入価格", "date", "C / P", "総数"]
+_NANOHANA_CP_RE = re.compile(r"^C\s*/\s*P$", re.IGNORECASE)
+_NANOHANA_DATE_RE = re.compile(
+    r"(?P<y>\d{4})[/-](?P<m>\d{1,2})[/-](?P<d>\d{1,2})"
+    r"|(?P<m2>\d{1,2})\s*[/／月]\s*(?P<d2>\d{1,2})"
+)
+
+
+def _nanohana_norm(s: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKC", str(s or ""))
+    return re.sub(r"[\s\u3000]+", "", t)
+
+
+def _nanohana_is_cp_header(cell: str) -> bool:
+    return bool(_NANOHANA_CP_RE.match(_nanohana_norm(cell).replace("Ｃ", "C").replace("Ｐ", "P")))
+
+
+def _nanohana_format_date(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s or s in ("納品日", "下記の通り"):
+        return ""
+    m = _NANOHANA_DATE_RE.search(s.replace("年", "/").replace("月", "/").replace("日", ""))
+    if not m:
+        return s
+    if m.group("m"):
+        return f"{int(m.group('m'))}/{int(m.group('d'))}"
+    return f"{int(m.group('m2'))}/{int(m.group('d2'))}"
+
+
+def _nanohana_num_str(val: str) -> str:
+    """Normalize Excel numeric strings: '10.0' → '10'."""
+    t = str(val or "").strip()
+    if re.fullmatch(r"\d+\.0+", t):
+        return t.split(".", 1)[0]
+    return t
+
+
+def _nanohana_cp_value(cells: list) -> str:
+    """Join C/P band cells into '/ 10' style; ignore empty spacer cells."""
+    parts = []
+    for c in cells:
+        t = _nanohana_num_str(c)
+        if not t:
+            continue
+        parts.append(t)
+    if not parts:
+        return ""
+    # Typical layout: ['/', '10'] → '/ 10'
+    if len(parts) >= 2 and parts[0] in ("/", "／") and re.fullmatch(r"\d+(?:\.\d+)?", parts[1]):
+        return f"/ {parts[1]}"
+    joined = " ".join(parts)
+    # Lone slash with no qty is empty for skip purposes.
+    if joined in ("/", "／"):
+        return ""
+    return joined
+
+
+def _extract_nanohana_rows(rows: list) -> Optional[list]:
+    """なのはな Excel: 注文No|商品名|規格容量|納入価格|date|C / P|総数 (skip empty qty)."""
+    if not rows or len(rows) < 2:
+        return None
+
+    hdr_idx = -1
+    for i, row in enumerate(rows[:40]):
+        joined = _nanohana_norm("".join(str(c or "") for c in row))
+        if ("注文No" in joined or "注文№" in joined or "注文番号" in joined) and "商品名" in joined:
+            hdr_idx = i
+            break
+    if hdr_idx < 0:
+        return None
+
+    hdr = [str(c or "").strip() for c in (rows[hdr_idx] or [])]
+    date_row = [str(c or "").strip() for c in (rows[hdr_idx - 1] or [])] if hdr_idx > 0 else []
+
+    def _find(*terms: str) -> int:
+        for ci, cell in enumerate(hdr):
+            n = _nanohana_norm(cell)
+            if any(_nanohana_norm(t) in n for t in terms):
+                return ci
+        return -1
+
+    col_no = _find("注文No", "注文№", "注文No.", "注文Ｎｏ")
+    col_name = _find("商品名")
+    col_spec = _find("規格容量", "規格・容量")
+    col_price = _find("納入価格", "仕入価格")
+    if col_no < 0 or col_name < 0:
+        return None
+
+    # C/P + 総数 pairs (handles merged 'C　/　P' spanning 2–3 cols).
+    pairs = []
+    ci = 0
+    while ci < len(hdr):
+        if _nanohana_is_cp_header(hdr[ci]):
+            qty_ci = -1
+            for nj in range(ci + 1, min(len(hdr), ci + 5)):
+                if "総数" in _nanohana_norm(hdr[nj]):
+                    qty_ci = nj
+                    break
+            if qty_ci < 0:
+                ci += 1
+                continue
+            date_label = ""
+            for di in range(ci, qty_ci + 1):
+                if di < len(date_row) and date_row[di]:
+                    date_label = _nanohana_format_date(date_row[di])
+                    if date_label:
+                        break
+            if not date_label and ci > 0 and ci - 1 < len(date_row):
+                date_label = _nanohana_format_date(date_row[ci - 1])
+            pairs.append({"cp": ci, "qty": qty_ci, "date": date_label})
+            ci = qty_ci + 1
+            continue
+        ci += 1
+
+    out = [list(_NANOHANA_HEADERS)]
+    for raw in rows[hdr_idx + 1:]:
+        row = [str(c or "").strip() for c in (raw or [])]
+        order = (row[col_no] if col_no < len(row) else "").strip()
+        if not order or not re.match(r"^\d", order):
+            continue
+        name = (row[col_name] if col_name < len(row) else "").strip()
+        if not name:
+            continue
+        spec = (row[col_spec] if 0 <= col_spec < len(row) else "").strip()
+        price = (row[col_price] if 0 <= col_price < len(row) else "").strip()
+
+        if pairs:
+            for p in pairs:
+                cp_cells = row[p["cp"]:p["qty"]] if p["qty"] > p["cp"] else []
+                cp_val = _nanohana_cp_value(cp_cells)
+                qty_val = _nanohana_num_str(row[p["qty"]] if p["qty"] < len(row) else "")
+                # Ignore empty date bands (slash-only placeholders count as empty).
+                if not cp_val and not qty_val:
+                    continue
+                if not qty_val and cp_val in ("/", "／"):
+                    continue
+                out.append([
+                    re.sub(r"\s+", "", order),
+                    name,
+                    spec,
+                    _nanohana_num_str(price),
+                    p["date"] or "",
+                    cp_val,
+                    qty_val,
+                ])
+        else:
+            # Simplified 発注書 without C/P bands — keep row if core fields exist.
+            out.append([
+                re.sub(r"\s+", "", order),
+                name,
+                spec,
+                _nanohana_num_str(price),
+                "",
+                "",
+                "",
+            ])
+
+    if len(out) <= 1:
+        return None
+    return out
+
+
+def _attach_nanohana_sheet(output: dict, client_data: Optional[dict] = None) -> None:
+    """Attach なのはな extracted sheet from Excel custom_sheets rows."""
+    rows = None
+    for sheet in output.get("custom_sheets") or []:
+        if not isinstance(sheet, dict):
+            continue
+        got = _extract_nanohana_rows(sheet.get("rows") or [])
+        if got:
+            rows = got
+            break
+    if not rows:
+        return
+    headers = list(rows[0])
+    output.setdefault("custom_sheets", []).insert(
+        0,
+        {
+            "name": "なのはな OCR",
+            "rows": rows,
+            "headerIdx": 0,
+            "hasHeader": True,
+            "clientHeaders": list(headers),
+            "clientHeadingId": (client_data or {}).get("id"),
+        },
+    )
+    output["nanohana_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in rows[1:]
+    ]
+
+
 def _excel_process(file_path: str, client_data: Optional[dict] = None) -> dict:
     """Read every sheet of an Excel file; return tables + fused text.
     When client_data is supplied, uses heading_columns to detect header rows
@@ -808,6 +1001,16 @@ def _excel_process(file_path: str, client_data: Optional[dict] = None) -> dict:
             "deepseek":          {},
             "processing_time_s": round(time.time() - t0, 2),
         }
+        # なのはな: dedicated long-form columns from the order grid.
+        is_nanohana = False
+        if isinstance(client_data, dict):
+            code = str(client_data.get("code") or "").lower().strip()
+            name = str(client_data.get("name_ja") or "")
+            is_nanohana = code in ("nanohana",) or "なのはな" in name
+        if not is_nanohana and "なのはな" in full_text:
+            is_nanohana = True
+        if is_nanohana:
+            _attach_nanohana_sheet(result, client_data)
         return result
     except Exception as exc:
         logger.error("Excel processing failed: %s", exc)
@@ -1078,6 +1281,9 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     if profile == "chiba_gunma":
         _attach_chiba_gunma_sheet(output, client_data)
         return
+    if profile == "nanohana":
+        _attach_nanohana_sheet(output, client_data)
+        return
     if profile == "generic":
         # Selected generic client: never invent a special layout.
         return
@@ -1094,6 +1300,8 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
         return
     if _should_extract_haibukiya(None, text):
         _attach_haibukiya_sheet(output, None)
+    if "なのはな" in (text or ""):
+        _attach_nanohana_sheet(output, None)
 
 
 def _group_paddle_lines_by_row(lines: list, y_tolerance: int = 15) -> list:
@@ -2732,10 +2940,6 @@ def _hai_lines_from_pdf(pdf_path: str) -> list:
 # ---------------------------------------------------------------------------
 
 _CHIBA_GUNMA_LEFT_FIXED = ["商品名", "産地", "規格"]
-# 千葉自動発注書 (format B): 品目 | 単位 | 月火水木金土
-_CHIBA_JIDO_HEADERS = ["品目", "単位", "月", "火", "水", "木", "金", "土"]
-_CHIBA_JIDO_WEEKDAYS = ["月", "火", "水", "木", "金", "土"]
-_CHIBA_JIDO_UNIT_RE = re.compile(r"^(?:[CcＣｃ][SsＳｓ]|[PpＰｐ][CcＣｃ])$")
 _CHIBA_GUNMA_SPEC_RE = re.compile(
     r"\d+[袋箱個玉束本p]|パック|ケース|入り", re.IGNORECASE
 )
@@ -2754,194 +2958,6 @@ def _chiba_gunma_should_skip_row(cells: list) -> bool:
         if compact and _CHIBA_GUNMA_SKIP_RE.search(compact):
             return True
     return False
-
-
-def _chiba_jido_norm_unit(text: str) -> str:
-    c = _hai_compact(text or "")
-    if re.fullmatch(r"[CcＣｃ][SsＳｓ]", c):
-        return "CS"
-    if re.fullmatch(r"[PpＰｐ][CcＣｃ]", c):
-        return "PC"
-    return (text or "").strip()
-
-
-def _looks_like_chiba_jido(lines: list, text: str = "") -> bool:
-    """Detect 千葉自動発注書 layout (品目/単位), not 商品名/産地/規格."""
-    blob = text or ""
-    if not blob:
-        blob = " ".join(str((ln or {}).get("text") or "") for ln in (lines or []))
-    if "千葉自動発注書" in blob:
-        return True
-    has_himoku = "品目" in blob
-    has_tani = "単位" in blob
-    # Format A uses 産地 + 規格 column headers; format B does not.
-    if has_himoku and has_tani and "産地" not in blob:
-        return True
-    if has_himoku and has_tani and "商品名" not in blob:
-        return True
-    return False
-
-
-def _extract_chiba_jido_rows(lines: list) -> Optional[list]:
-    """千葉自動発注書: 品目 | 単位 | 月 | 火 | 水 | 木 | 金 | 土.
-
-    Skip 休止 rows and blank hotel/sub rows. Does not emit 総計.
-    """
-    items = _hai_items(lines)
-    if not items:
-        return None
-
-    # Weekday header glyphs (月…土) are the column anchors for format B.
-    wd_hits = []
-    for it in items:
-        c = _hai_compact(it["text"] or "")
-        if c in _CHIBA_JIDO_WEEKDAYS:
-            wd_hits.append({"wd": c, "xc": it["xc"], "y": it["y"], "h": it["h"]})
-    if len(wd_hits) < 4:
-        return None
-
-    _y_bk: dict = {}
-    for it in wd_hits:
-        bk = round(it["y"] / 15) * 15
-        _y_bk[bk] = _y_bk.get(bk, 0) + 1
-    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
-    HDR_TOL = 18.0
-    hdr_band = [it for it in wd_hits if abs(it["y"] - hdr_y) <= HDR_TOL]
-    # Prefer one anchor per weekday, left→right.
-    anchors: list = []
-    seen = set()
-    for it in sorted(hdr_band, key=lambda a: a["xc"]):
-        if it["wd"] in seen:
-            continue
-        seen.add(it["wd"])
-        anchors.append(it)
-    if len(anchors) < 4:
-        return None
-
-    # Ensure weekday order 月…土 when all six are present; otherwise keep x-order labels.
-    by_wd = {a["wd"]: a for a in anchors}
-    if all(w in by_wd for w in _CHIBA_JIDO_WEEKDAYS):
-        anchors = [by_wd[w] for w in _CHIBA_JIDO_WEEKDAYS]
-    day_labels = [a["wd"] for a in anchors]
-
-    unit_hdr = next(
-        (it for it in items if _hai_compact(it["text"] or "") == "単位" and abs(it["y"] - hdr_y) <= 30),
-        None,
-    )
-    unit_xc = float(unit_hdr["xc"]) if unit_hdr else (anchors[0]["xc"] - 60)
-
-    first_day_xc = anchors[0]["xc"]
-    last_day_xc = anchors[-1]["xc"]
-    if len(anchors) >= 2:
-        pitches = [anchors[i + 1]["xc"] - anchors[i]["xc"] for i in range(len(anchors) - 1)]
-        pitch = sorted(pitches)[len(pitches) // 2]
-    else:
-        pitch = 50.0
-
-    left_cut = first_day_xc - 12
-    right_cut = last_day_xc + pitch * 0.55
-    unit_left = unit_xc - 35
-    unit_right = min(left_cut - 2, unit_xc + 35)
-
-    date_bounds = [left_cut]
-    for i in range(len(anchors) - 1):
-        date_bounds.append((anchors[i]["xc"] + anchors[i + 1]["xc"]) / 2.0)
-    date_bounds.append(right_cut)
-
-    def _day_col(xc_val: float) -> int:
-        return min(range(len(anchors)), key=lambda i: abs(anchors[i]["xc"] - xc_val))
-
-    hdr_bottom = hdr_y + HDR_TOL
-    skip_hdr = {"品目", "単位", "総計", "月", "火", "水", "木", "金", "土"}
-    body = [
-        it for it in items
-        if it["y"] > hdr_bottom
-        and _hai_compact(it["text"] or "") not in skip_hdr
-        and not _rosen_date_label(it["text"])
-    ]
-    if not body:
-        return None
-
-    body_sorted = sorted(body, key=lambda a: a["y"])
-    # Keep hotel/sub rows (≈16–18pt below) out of the parent product cluster.
-    gap = 12.0
-    clusters: list = []
-    cur = [body_sorted[0]]
-    for it in body_sorted[1:]:
-        if it["y"] - cur[-1]["y"] <= gap:
-            cur.append(it)
-        else:
-            clusters.append(cur)
-            cur = [it]
-    clusters.append(cur)
-
-    # Always emit the requested schema: 品目, 単位, 月…土
-    header = list(_CHIBA_JIDO_HEADERS)
-    sheet_rows = [header]
-    # Map extracted weekday anchors onto fixed header indices.
-    wd_to_idx = {w: i for i, w in enumerate(_CHIBA_JIDO_WEEKDAYS)}
-    anchor_to_hdr = []
-    for a in anchors:
-        anchor_to_hdr.append(2 + wd_to_idx.get(a["wd"], 0))
-
-    def _put(cells, idx, val):
-        val = (val or "").strip()
-        if not val or idx < 0 or idx >= len(cells):
-            return
-        cells[idx] = f"{cells[idx]} {val}".strip() if cells[idx] else val
-
-    def _day_hdr_idx(xc_val: float) -> int:
-        ai = _day_col(xc_val)
-        return anchor_to_hdr[ai] if ai < len(anchor_to_hdr) else 2
-
-    for cl in clusters:
-        cells = [""] * len(header)
-        name_bits: list = []
-        for it in sorted(cl, key=lambda a: (a["y"], a["xc"])):
-            t = it["text"].strip()
-            if not t:
-                continue
-            xc = it["xc"]
-            compact = _hai_compact(t)
-            if "休止" in compact:
-                _put(cells, _day_hdr_idx(xc), t)
-                continue
-            if unit_left <= xc <= unit_right or _CHIBA_JIDO_UNIT_RE.match(compact):
-                if not cells[1]:
-                    cells[1] = _chiba_jido_norm_unit(t)
-                continue
-            if xc >= left_cut:
-                # Ignore trailing 総計 numbers to the right of the Sat column.
-                if xc > right_cut:
-                    continue
-                _put(cells, _day_hdr_idx(xc), t)
-                continue
-            # Left of unit / dates → 品目 (ignore empty spacer glyphs).
-            if compact and not re.fullmatch(r"[\u3000\s]+", t):
-                name_bits.append(t.strip())
-
-        if name_bits:
-            name = re.sub(r"\s+", " ", " ".join(name_bits)).strip()
-            name = re.sub(r"^[\u3000\s]+", "", name)
-            cells[0] = name
-
-        if not cells[0].strip():
-            continue
-        # Header residue
-        if _hai_compact(cells[0]) in ("品目", "単位", "品目単位"):
-            continue
-        if _chiba_gunma_should_skip_row(cells):
-            continue
-        # Blank hotel/sub rows: unit only, no day qty.
-        day_vals = cells[2:]
-        if not any(str(v).strip() for v in day_vals):
-            continue
-        sheet_rows.append(cells)
-
-    if len(sheet_rows) <= 1:
-        return None
-    logger.info("千葉自動発注書 OCR: extracted %d rows", len(sheet_rows) - 1)
-    return sheet_rows
 
 
 def _chiba_gunma_content_role(text: str) -> str:
@@ -3194,50 +3210,34 @@ def _chiba_gunma_from_docling(output: dict):
 
 
 def _attach_chiba_gunma_sheet(output: dict, client_data: Optional[dict]) -> None:
-    """Route format A (商品名/産地/規格) vs format B (千葉自動発注書 品目/単位/月…土)."""
     rows = None
-    sheet_name = "千葉_群馬 OCR"
-    fused = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
     pdf_path = str(output.get("_hai_pdf") or "")
-    pdf_lines = _hai_lines_from_pdf(pdf_path) if pdf_path else []
-    ocr_lines = (output.get("paddle") or {}).get("lines") or []
-    is_jido = _looks_like_chiba_jido(pdf_lines or ocr_lines, fused)
-
-    def _try_extract(lines: list, label: str) -> Optional[list]:
-        if not lines:
-            return None
-        if is_jido or _looks_like_chiba_jido(lines, fused):
-            got = _extract_chiba_jido_rows(lines)
-            if got:
-                logger.info("千葉自動発注書 OCR: extracted %d rows from %s", len(got) - 1, label)
-                return got
-            # Do not fall back to format A on a jido sheet — it mangles 品目/単位.
-            if is_jido or _looks_like_chiba_jido(lines, fused):
-                return None
-        got = _extract_chiba_gunma_rows(lines)
-        if got:
-            logger.info("千葉_群馬 OCR: extracted %d rows from %s", len(got) - 1, label)
-        return got
-
-    if pdf_lines:
-        rows = _try_extract(pdf_lines, "PDF text layer")
-    if not rows and ocr_lines:
-        rows = _try_extract(ocr_lines, "paddle OCR")
-    if not rows and not is_jido:
+    if pdf_path:
+        pdf_lines = _hai_lines_from_pdf(pdf_path)
+        logger.debug("千葉_群馬 OCR: pdf_lines=%d from %s", len(pdf_lines), pdf_path)
+        if pdf_lines:
+            rows = _extract_chiba_gunma_rows(pdf_lines)
+            if rows:
+                logger.info("千葉_群馬 OCR: extracted %d rows from PDF text layer", len(rows) - 1)
+            else:
+                logger.debug("千葉_群馬 OCR: PDF text-layer extraction returned None, trying paddle")
+    if not rows:
+        ocr_lines = (output.get("paddle") or {}).get("lines") or []
+        logger.debug("千葉_群馬 OCR: paddle lines=%d", len(ocr_lines))
+        if ocr_lines:
+            rows = _extract_chiba_gunma_rows(ocr_lines)
+            if rows:
+                logger.info("千葉_群馬 OCR: extracted %d rows from paddle OCR", len(rows) - 1)
+            else:
+                logger.debug("千葉_群馬 OCR: paddle extraction returned None, trying Docling table")
+    if not rows:
         rows = _chiba_gunma_from_docling(output)
         if not rows:
             logger.warning("千葉_群馬 OCR: all three extraction paths returned None")
     if not rows:
-        if is_jido:
-            logger.warning("千葉自動発注書 OCR: extraction returned None")
         return
-
-    if rows and rows[0][:2] == ["品目", "単位"]:
-        sheet_name = "千葉自動発注書 OCR"
-
     output.setdefault("custom_sheets", []).insert(
-        0, {"name": sheet_name, "rows": rows, "headerIdx": 0, "hasHeader": True,
-            "clientHeaders": list(rows[0])}
+        0, {"name": "千葉_群馬 OCR", "rows": rows, "headerIdx": 0, "hasHeader": True}
     )
     headers = rows[0]
     output["chiba_gunma_extracted_rows"] = [
