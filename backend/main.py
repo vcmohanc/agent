@@ -2089,7 +2089,26 @@ async def export_job_result(
         wb.remove(wb.active)
 
         custom_sheets = res.get("custom_sheets") or []
-        if custom_sheets:
+        # なのはな: exact printed 2-row header (merges / borders / MS PGothic).
+        nano_sheet = next(
+            (
+                cs for cs in custom_sheets
+                if isinstance(cs, dict) and (
+                    cs.get("nanohana_layout")
+                    or "なのはな" in str(cs.get("name") or "")
+                )
+            ),
+            None,
+        )
+        if nano_sheet and isinstance(nano_sheet.get("rows"), list) and len(nano_sheet["rows"]) >= 3:
+            from backend.nanohana_excel import write_nanohana_workbook
+            upper = nano_sheet["rows"][0]
+            dates = nano_sheet.get("nanohana_dates") or [
+                str(upper[i]).strip() for i in range(6, len(upper), 2) if str(upper[i]).strip()
+            ]
+            body = [list(r) for r in nano_sheet["rows"][2:]]
+            wb = write_nanohana_workbook(body, dates=dates or None)
+        elif custom_sheets:
             for cs in custom_sheets:
                 sheet_name = str(cs.get("name") or "Sheet")[:31]
                 ws = wb.create_sheet(title=sheet_name)

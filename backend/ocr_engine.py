@@ -728,12 +728,12 @@ def _find_header_row(cleaned_rows: list, client_cols: list, hint: int = 0) -> in
     return best_idx if best_score >= 0.3 else hint
 
 
-_NANOHANA_HEADERS = ["注文No", "商品名", "規格容量", "納入価格", "date", "C / P", "総数"]
 _NANOHANA_CP_RE = re.compile(r"^C\s*/\s*P$", re.IGNORECASE)
 _NANOHANA_DATE_RE = re.compile(
     r"(?P<y>\d{4})[/-](?P<m>\d{1,2})[/-](?P<d>\d{1,2})"
     r"|(?P<m2>\d{1,2})\s*[/／月]\s*(?P<d2>\d{1,2})"
 )
+_NANOHANA_WD = "月火水木金土日"
 
 
 def _nanohana_norm(s: str) -> str:
@@ -747,15 +747,35 @@ def _nanohana_is_cp_header(cell: str) -> bool:
 
 
 def _nanohana_format_date(raw: str) -> str:
+    """Format like the printed form: '11 / 4 (水)'."""
     s = str(raw or "").strip()
     if not s or s in ("納品日", "下記の通り"):
         return ""
-    m = _NANOHANA_DATE_RE.search(s.replace("年", "/").replace("月", "/").replace("日", ""))
+    # Already has weekday glyph.
+    if re.search(r"[（(][月火水木金土日][）)]", s):
+        m = re.search(r"(\d{1,2})\s*[/／]\s*(\d{1,2})", s)
+        if m:
+            wd = re.search(r"[月火水木金土日]", s).group(0)
+            return f"{int(m.group(1))} / {int(m.group(2))} ({wd})"
+        return s
+    cleaned = s.replace("年", "/").replace("月", "/").replace("日", "")
+    m = _NANOHANA_DATE_RE.search(cleaned)
     if not m:
         return s
     if m.group("m"):
-        return f"{int(m.group('m'))}/{int(m.group('d'))}"
-    return f"{int(m.group('m2'))}/{int(m.group('d2'))}"
+        y = int(m.group("y")) if m.group("y") else None
+        mo, d = int(m.group("m")), int(m.group("d"))
+    else:
+        y = None
+        mo, d = int(m.group("m2")), int(m.group("d2"))
+    wd = ""
+    if y:
+        try:
+            from datetime import date as _date
+            wd = _NANOHANA_WD[_date(y, mo, d).weekday()]
+        except Exception:
+            wd = ""
+    return f"{mo} / {d} ({wd})" if wd else f"{mo} / {d}"
 
 
 def _nanohana_num_str(val: str) -> str:
@@ -776,18 +796,35 @@ def _nanohana_cp_value(cells: list) -> str:
         parts.append(t)
     if not parts:
         return ""
-    # Typical layout: ['/', '10'] → '/ 10'
     if len(parts) >= 2 and parts[0] in ("/", "／") and re.fullmatch(r"\d+(?:\.\d+)?", parts[1]):
         return f"/ {parts[1]}"
     joined = " ".join(parts)
-    # Lone slash with no qty is empty for skip purposes.
     if joined in ("/", "／"):
         return ""
     return joined
 
 
+def _nanohana_dual_headers(upper: list, lower: list) -> list:
+    """Combine 2-row printed headers into thead cells with newlines."""
+    n = max(len(upper), len(lower))
+    out = []
+    for i in range(n):
+        u = str(upper[i] if i < len(upper) else "").strip()
+        lo = str(lower[i] if i < len(lower) else "").strip()
+        if u and lo and u != lo:
+            out.append(f"{u}\n{lo}")
+        else:
+            out.append(u or lo)
+    return out
+
+
 def _extract_nanohana_rows(rows: list) -> Optional[list]:
-    """なのはな Excel: 注文No|商品名|規格容量|納入価格|date|C / P|総数 (skip empty qty)."""
+    """なのはな Excel — printed 2-row heading design.
+
+    Upper: 注文No. | 特価 | 商品名 | 納品日 |  |  | 11 / 4 (水) | …
+    Lower:         |      |        | 規格容量 | 納入価格 | 入数 | C / P | 総数 | …
+    Empty date bands and empty-qty product rows are dropped.
+    """
     if not rows or len(rows) < 2:
         return None
 
@@ -811,13 +848,14 @@ def _extract_nanohana_rows(rows: list) -> Optional[list]:
         return -1
 
     col_no = _find("注文No", "注文№", "注文No.", "注文Ｎｏ")
+    col_toku = _find("特価")
     col_name = _find("商品名")
     col_spec = _find("規格容量", "規格・容量")
     col_price = _find("納入価格", "仕入価格")
+    col_irisu = _find("入数")
     if col_no < 0 or col_name < 0:
         return None
 
-    # C/P + 総数 pairs (handles merged 'C　/　P' spanning 2–3 cols).
     pairs = []
     ci = 0
     while ci < len(hdr):
@@ -843,7 +881,32 @@ def _extract_nanohana_rows(rows: list) -> Optional[list]:
             continue
         ci += 1
 
-    out = [list(_NANOHANA_HEADERS)]
+    # Keep only date bands that have at least one real qty in the body.
+    active_pairs = []
+    for p in pairs:
+        has_qty = False
+        for raw in rows[hdr_idx + 1:]:
+            row = [str(c or "").strip() for c in (raw or [])]
+            cp_val = _nanohana_cp_value(row[p["cp"]:p["qty"]] if p["qty"] > p["cp"] else [])
+            qty_val = _nanohana_num_str(row[p["qty"]] if p["qty"] < len(row) else "")
+            if qty_val or (cp_val and cp_val not in ("/", "／")):
+                has_qty = True
+                break
+        if has_qty and p["date"]:
+            active_pairs.append(p)
+
+    # Two-row printed header (image source of truth).
+    # 注文No.|特価|商品名|納品日→規格容量/納入価格/入数|{date}→C／P/総数
+    upper = ["注文No.", "特価", "商品名", "納品日", "", ""]
+    lower = ["", "", "", "規格容量", "納入価格", "入数"]
+    for p in active_pairs:
+        upper.extend([p["date"], ""])
+        lower.extend(["C／P", "総数"])
+    if not active_pairs:
+        upper = ["注文No.", "特価", "商品名", "納品日", "", ""]
+        lower = ["", "", "", "規格容量", "納入価格", "入数"]
+
+    out = [upper, lower]
     for raw in rows[hdr_idx + 1:]:
         row = [str(c or "").strip() for c in (raw or [])]
         order = (row[col_no] if col_no < len(row) else "").strip()
@@ -852,41 +915,23 @@ def _extract_nanohana_rows(rows: list) -> Optional[list]:
         name = (row[col_name] if col_name < len(row) else "").strip()
         if not name:
             continue
+        toku = (row[col_toku] if 0 <= col_toku < len(row) else "").strip()
         spec = (row[col_spec] if 0 <= col_spec < len(row) else "").strip()
-        price = (row[col_price] if 0 <= col_price < len(row) else "").strip()
+        price = _nanohana_num_str(row[col_price] if 0 <= col_price < len(row) else "")
+        irisu = _nanohana_num_str(row[col_irisu] if 0 <= col_irisu < len(row) else "")
+        out_row = [re.sub(r"\s+", "", order), toku, name, spec, price, irisu]
+        any_qty = False
+        for p in active_pairs:
+            cp_val = _nanohana_cp_value(row[p["cp"]:p["qty"]] if p["qty"] > p["cp"] else [])
+            qty_val = _nanohana_num_str(row[p["qty"]] if p["qty"] < len(row) else "")
+            if qty_val or (cp_val and cp_val not in ("/", "／")):
+                any_qty = True
+            out_row.extend([cp_val, qty_val])
+        if active_pairs and not any_qty:
+            continue
+        out.append(out_row)
 
-        if pairs:
-            for p in pairs:
-                cp_cells = row[p["cp"]:p["qty"]] if p["qty"] > p["cp"] else []
-                cp_val = _nanohana_cp_value(cp_cells)
-                qty_val = _nanohana_num_str(row[p["qty"]] if p["qty"] < len(row) else "")
-                # Ignore empty date bands (slash-only placeholders count as empty).
-                if not cp_val and not qty_val:
-                    continue
-                if not qty_val and cp_val in ("/", "／"):
-                    continue
-                out.append([
-                    re.sub(r"\s+", "", order),
-                    name,
-                    spec,
-                    _nanohana_num_str(price),
-                    p["date"] or "",
-                    cp_val,
-                    qty_val,
-                ])
-        else:
-            # Simplified 発注書 without C/P bands — keep row if core fields exist.
-            out.append([
-                re.sub(r"\s+", "", order),
-                name,
-                spec,
-                _nanohana_num_str(price),
-                "",
-                "",
-                "",
-            ])
-
-    if len(out) <= 1:
+    if len(out) <= 2:
         return None
     return out
 
@@ -897,28 +942,48 @@ def _attach_nanohana_sheet(output: dict, client_data: Optional[dict] = None) -> 
     for sheet in output.get("custom_sheets") or []:
         if not isinstance(sheet, dict):
             continue
+        # Skip sheets we already attached.
+        if "なのはな OCR" in str(sheet.get("name") or ""):
+            continue
         got = _extract_nanohana_rows(sheet.get("rows") or [])
         if got:
             rows = got
             break
     if not rows:
         return
-    headers = list(rows[0])
+    upper, lower = rows[0], rows[1]
+    dual = _nanohana_dual_headers(upper, lower)
+    dates = [upper[i] for i in range(6, len(upper), 2) if str(upper[i]).strip()]
     output.setdefault("custom_sheets", []).insert(
         0,
         {
             "name": "なのはな OCR",
             "rows": rows,
-            "headerIdx": 0,
+            "headerIdx": 1,
             "hasHeader": True,
-            "clientHeaders": list(headers),
+            "clientHeaders": dual,
             "clientHeadingId": (client_data or {}).get("id"),
+            "nanohana_dates": dates,
+            "nanohana_layout": True,
         },
     )
+    # Dict rows keyed by lower labels; date qty keys include the date.
+    body_keys = []
+    for i, lo in enumerate(lower):
+        u = upper[i] if i < len(upper) else ""
+        if lo in ("C／P", "C / P", "総数") and u:
+            body_keys.append(f"{u} {lo}")
+        elif lo:
+            body_keys.append(lo)
+        elif u in ("注文No.", "特価", "商品名"):
+            body_keys.append("注文No" if u.startswith("注文") else u)
+        else:
+            body_keys.append(u or f"col{i}")
     output["nanohana_extracted_rows"] = [
-        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
-        for row in rows[1:]
+        {body_keys[i]: (row[i] if i < len(row) else "") for i in range(len(body_keys))}
+        for row in rows[2:]
     ]
+    output["nanohana_dates"] = dates
 
 
 def _excel_process(file_path: str, client_data: Optional[dict] = None) -> dict:
