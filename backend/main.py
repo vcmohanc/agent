@@ -741,7 +741,7 @@ _TODAY_PROPS_COLS = 10
 _TODAY_TSUKIJI_COLS = 11
 _TODAY_NATIONAL_AZABU_COLS = 20  # 品目…備考 + Mon/変更…Sat/変更 (12 date cols)
 _TODAY_FUSUI_COLS = 7
-_TODAY_NANOHANA_COLS = 16
+_TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
 _TODAY_ROSEN_COLS = 13
 _TODAY_WORLDDELICA_COLS = 5
@@ -926,27 +926,32 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
         return rows
 
     if fmt == "nanohana":
-        _nd = [""] * 10  # 5 days × [C/P, 総数] = 10 blank day cols
         rows = [
             {"type": "title",  "cells": ["発注書　なのはな生活協同組合"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
             {"type": "meta",   "cells": ["宛先：株式会社ベジコープ 御中　／　発注番号：0455971　／　担当：渡邊"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
-            {"type": "meta",   "cells": ["発注日：2026年11月1日（土）　／　11月1回　／　納品日：2026年11月4日（火）　／　納品場所：なのはな生活協同組合"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
+            {"type": "meta",   "cells": ["発注日：2026年10月23日（金）　／　10月4回　／　納品日：2026年10月29日（木）　／　納品場所：なのはな生活協同組合"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
             {"type": "meta",   "cells": ["発注元：〒263-0001 千葉市稲毛区長沼原町678-2　TEL 043-216-7087　FAX 043-215-0510"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
             {"type": "spacer", "cells": [""] * _TODAY_NANOHANA_COLS},
-            {"type": "header", "cells": ["注文No.", "特価", "商品名", "納品日", "", "", "11/4(水)", "", "11/5(木)", "", "11/6(金)", "", "11/7(土)", "", "11/8(日)", ""]},
-            {"type": "header", "cells": ["", "", "", "規格容量", "納入価格", "入数", "C/P", "総数", "C/P", "総数", "C/P", "総数", "C/P", "総数", "C/P", "総数"]},
-            {"type": "item",   "cells": ["648",    "", "有機じゃが芋",        "600g",   "230.0", ""] + _nd},
-            {"type": "item",   "cells": ["650",    "", "有機玉ねぎ",          "600g",   "230.0", ""] + _nd},
-            {"type": "item",   "cells": ["658",    "", "有機ルッコラ",        "50g",    "120.0", ""] + _nd},
-            {"type": "item",   "cells": ["680",    "", "有機にんじん",        "1kg",    "250.0", ""] + _nd},
-            {"type": "item",   "cells": ["683",    "", "有機ミニキャロット",  "150g",   "140.0", ""] + _nd},
-            {"type": "item",   "cells": ["685",    "", "有機大根",            "1個",    "180.0", ""] + _nd},
-            {"type": "item",   "cells": ["686",    "", "有機ピーマン",        "5個袋",  "140.0", ""] + _nd},
-            {"type": "item",   "cells": ["687",    "", "有機ミニ白菜",        "1個",    "180.0", ""] + _nd},
-            {"type": "item",   "cells": ["688",    "", "ミニ白菜",            "1個",    "155.0", ""] + _nd},
-            {"type": "item",   "cells": ["689",    "", "キャベツ",            "1個",    "190.0", ""] + _nd},
-            {"type": "item",   "cells": ["705",    "", "葉ねぎ",              "100g",   "130.0", ""] + _nd},
-            {"type": "item",   "cells": ["199401", "", "長ねぎ（カット）",    "300g",   "280.0", ""] + _nd},
+            {"type": "header", "cells": ["注文No.", "商品名", "規格容量", "納入価格（円）", "総数（P）", "金額（円）"]},
+            {"type": "item",   "cells": ["648", "有機じゃが芋", "600g", "230.0", "23", "5,290"]},
+            {"type": "item",   "cells": ["650", "有機玉ねぎ", "600g", "230.0", "30", "6,900"]},
+            {"type": "item",   "cells": ["658", "有機ルッコラ", "50g", "120.0", "12", "1,440"]},
+            {"type": "item",   "cells": ["665", "有機生しい茸（菌床）", "90g", "178.0", "17", "3,026"]},
+            {"type": "item",   "cells": ["666", "有機きくらげ", "60g", "147.0", "14", "2,058"]},
+            {"type": "item",   "cells": ["667", "有機たもぎたけ", "100g", "210.0", "13", "2,730"]},
+            {"type": "item",   "cells": ["668", "じゃが芋", "500g", "165.0", "12", "1,980"]},
+            {"type": "item",   "cells": ["669", "じゃが芋", "1kg", "280.0", "26", "7,280"]},
+            {"type": "item",   "cells": ["672", "玉ねぎ", "500g", "165.0", "40", "6,600"]},
+            {"type": "item",   "cells": ["673", "玉ねぎ", "1kg", "265.0", "80", "21,200"]},
+            {"type": "item",   "cells": ["675", "ごぼう（カット）", "200g", "160.0", "36", "5,760"]},
+            {"type": "item",   "cells": ["680", "大根（カット）", "1本分", "180.0", "59", "10,620"]},
+            {"type": "item",   "cells": ["681", "大根（ハーフ）", "1/2本", "120.0", "53", "6,360"]},
+            {"type": "item",   "cells": ["687", "白菜", "1個", "290.0", "25", "7,250"]},
+            {"type": "item",   "cells": ["688", "ミニ白菜", "1個", "155.0", "80", "12,400"]},
+            {"type": "item",   "cells": ["689", "キャベツ", "1個", "190.0", "102", "19,380"]},
+            {"type": "item",   "cells": ["705", "葉ねぎ", "100g", "130.0", "47", "6,110"]},
+            {"type": "item",   "cells": ["199401", "長ねぎ（カット）", "300g", "280.0", "25", "7,000"]},
+            {"type": "data",   "cells": ["合計", "", "", "", "694", "133,384"]},
             {"type": "spacer", "cells": [""] * _TODAY_NANOHANA_COLS},
             {"type": "note",   "cells": ["※ 午前着指定で発送をお願いします。"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
             {"type": "note",   "cells": ["※ 金額は納入価格×総数で算出した参考値です（原本には記載なし）。"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
@@ -1129,12 +1134,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "nanohana":
-        col_widths = {
-            "A": 10.0, "B": 7.0, "C": 28.0, "D": 12.0, "E": 12.0, "F": 7.0,
-            "G": 7.0, "H": 7.0, "I": 7.0, "J": 7.0,
-            "K": 7.0, "L": 7.0, "M": 7.0, "N": 7.0,
-            "O": 7.0, "P": 7.0,
-        }
+        col_widths = {"A": 12.0, "B": 28.0, "C": 12.0, "D": 15.0, "E": 12.0, "F": 15.0}
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "greenworld":
@@ -1237,7 +1237,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                 elif fmt == "fusui":
                     horiz = "left" if c_idx == 2 else ("right" if c_idx >= 3 else "center")
                 elif fmt == "nanohana":
-                    horiz = "left" if c_idx in (2, 3) else ("right" if c_idx >= 4 else "center")
+                    horiz = "left" if c_idx == 2 else ("right" if c_idx >= 4 else "center")
                 elif fmt == "greenworld":
                     horiz = "left" if c_idx == 2 else ("right" if c_idx >= 4 else "center")
                 elif fmt == "rosen":
@@ -1315,12 +1315,12 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                     if first_cell == "合計":
                         cell.font = font_summary
                         cell.fill = fill_summary
-                    if c_idx in (2, 3):
+                    if c_idx in (1, 3):
+                        cell.alignment = Alignment(horizontal="center", vertical="center")
+                    elif c_idx == 2:
                         cell.alignment = Alignment(horizontal="left", vertical="center")
                     elif c_idx >= 4:
                         cell.alignment = Alignment(horizontal="right", vertical="center")
-                    else:
-                        cell.alignment = Alignment(horizontal="center", vertical="center")
                 elif fmt == "greenworld":
                     first_cell = str(cells[0] if len(cells) > 0 else "").strip()
                     if first_cell == "合計（ケース数）":
@@ -1405,7 +1405,7 @@ _PRODUCT_BASE_COLS: dict = {
     "tsukiji": 4,
     "national_azabu": 8,  # 品目…JAN + 備考 (dates start after)
     "fusui": 7,
-    "nanohana": 16,
+    "nanohana": 6,
     "greenworld": 7,
     "rosen": 5,
     "worlddelica": 5,
