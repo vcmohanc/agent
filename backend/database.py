@@ -85,10 +85,10 @@ CLIENTS_SEED = [
         "keywords": "風水プロジェクト,風水,fusui project,fusuiproject,fusui_project,fusui",
     },
     {
-        "code": "nanohana",
-        "name_ja": "なのはな生活協同組合",
-        "name_en": "Nanohana",
-        "keywords": "なのはな生活協同組合,なのはな生協,なのはな,菜の花,nanohana",
+        "code": "chiba santoku",
+        "name_ja": "千葉_群馬週間発注書",
+        "name_en": "Chiba Santoku",
+        "keywords": "千葉_群馬週間発注書,千葉群馬,三徳,chiba santoku,chiba_gunma",
     },
 ]
 
@@ -1008,7 +1008,60 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
-    # ローゼン: 商品コード|商品名|規格|数量|単価|dates (JAN split; 特売/金額 skipped).
+    # 風水プロジェクト: 商品コード / 商品名 / 規格数量 / C/S入数 / 数量 / 単価 / 金額.
+    fusui_rows = result.get("fusui_extracted_rows")
+    if isinstance(fusui_rows, list) and fusui_rows and _client_is_fusui(client_pub):
+        result["paddle_extracted_rows"] = fusui_rows
+        fusui_cols = list(fusui_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = fusui_rows
+                tbl["client_headers"] = fusui_cols
+                tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                if "風水" not in str(sheet.get("name") or ""):
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
+
+    # 常総生協: OCR No. / 商品名 / 規格 / 納品数 / 単価 / 入数 / 発注数.
+    # Prefer Paddle line extractor over Docling's broken 3-column fax table.
+    joso_rows = result.get("joso_extracted_rows")
+    if isinstance(joso_rows, list) and joso_rows and _client_is_joso(client_pub):
+        result["paddle_extracted_rows"] = joso_rows
+        joso_cols = list(joso_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = joso_rows
+                tbl["client_headers"] = joso_cols
+                tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                if "常総" not in str(sheet.get("name") or ""):
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
+
+    # ローゼン: 商品コード|商品名|入り数|原価|総数|dates (JAN split; 特売/金額 skipped).
     rosen_rows = result.get("rosen_extracted_rows")
     if isinstance(rosen_rows, list) and rosen_rows and _client_is_rosen(client_pub):
         result["paddle_extracted_rows"] = rosen_rows
@@ -1034,7 +1087,43 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
+    # 千葉_群馬 / 三徳: 商品名|産地|規格|dates|総計.
+    chiba_rows = result.get("chiba_gunma_extracted_rows")
+    if isinstance(chiba_rows, list) and chiba_rows and _client_is_chiba_gunma(client_pub):
+        result["paddle_extracted_rows"] = chiba_rows
+        chiba_cols = list(chiba_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = chiba_rows
+                tbl["client_headers"] = chiba_cols
+                tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                if "千葉_群馬" not in str(sheet.get("name") or ""):
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
+
     return result
+
+
+def _client_is_fusui(client: Optional[dict]) -> bool:
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "fusui"
+
+
+def _client_is_joso(client: Optional[dict]) -> bool:
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "joso"
 
 
 def _client_is_rosen(client: Optional[dict]) -> bool:
@@ -1047,6 +1136,12 @@ def _client_is_haibukiya(client: Optional[dict]) -> bool:
     """灰吹屋 layout — haibukiya + national (exact codes)."""
     from backend.client_ocr import client_ocr_profile
     return client_ocr_profile(client) == "haibukiya_layout"
+
+
+def _client_is_chiba_gunma(client: Optional[dict]) -> bool:
+    """千葉_群馬 / 三徳 layout."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "chiba_gunma"
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
@@ -1735,17 +1830,13 @@ def _migrate():
         cur.execute(
             """
             UPDATE ocr_clients
-               SET header_row = 8,
-                   heading_columns = '商品名, 規格母目, C/S入数, 単価, 金額, 備考'
-             WHERE code = 'fusui_project' AND (heading_columns IS NULL OR heading_columns = '')
-            """
-        )
-        cur.execute(
-            """
-            UPDATE ocr_clients
-               SET header_row = 5,
-                   heading_columns = '注文No., 商品名, 規格容量, 納入価格（円）, 総数（P）, 金額（円）'
-             WHERE code = 'nanohana' AND (heading_columns IS NULL OR heading_columns = '' OR header_row = 1)
+               SET header_row = 1,
+                   heading_columns = '商品コード, 商品名, 規格数量, C/S入数, 数量, 単価, 金額'
+             WHERE code = 'fusui_project'
+               AND (
+                    heading_columns IS NULL OR heading_columns = ''
+                    OR heading_columns = '商品名, 規格母目, C/S入数, 単価, 金額, 備考'
+               )
             """
         )
         cur.execute(
@@ -1753,7 +1844,7 @@ def _migrate():
             UPDATE ocr_clients
                SET header_row = 1,
                    heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-             WHERE code NOT IN ('fusui_project', 'nanohana', 'wald_delica', 'haibukiya', 'national')
+             WHERE code NOT IN ('fusui_project', 'wald_delica', 'haibukiya', 'national')
                AND (heading_columns IS NULL OR heading_columns = '')
             """
         )
@@ -1767,6 +1858,14 @@ def _migrate():
                     heading_columns IS NULL OR heading_columns = ''
                     OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
                )
+            """
+        )
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET keywords = '風水プロジェクト,風水,fusui project,fusuiproject,fusui_project,fusui'
+             WHERE code = 'fusui_project'
+               AND (keywords IS NULL OR keywords NOT LIKE '%風水%')
             """
         )
         cur.execute(
@@ -1819,15 +1918,35 @@ def _migrate():
                 OR name_ja LIKE '%千葉・群馬週間発注書%'
             """
         )
-        # ローゼン: split JAN/name; map 入り数→規格, 総数→数量, 原価→単価 (+ dates).
-        # Skip 特売 and 金額 as data columns.
+        # 千葉_群馬 (三徳): fixed columns + dynamic date columns extracted by chiba_gunma profile.
         cur.execute(
             """
             UPDATE ocr_clients
                SET header_row = 1,
-                   heading_columns = '商品コード, 商品名, 規格, 数量, 単価',
+                   heading_columns = '商品名, 産地, 規格, (日付列), 総計'
+             WHERE code = 'chiba santoku'
+               AND (
+                    heading_columns IS NULL
+                    OR heading_columns = ''
+                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
+                    OR heading_columns = '商品名, 産地, 規格, 総計'
+               )
+            """
+        )
+        # ローゼン: printed columns. Dates stay on the OCR sheet for that week.
+        # Do not rename 入り数/原価/総数 to 規格/数量/単価.
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '商品コード, 商品名, 入り数, 原価, 総数',
                    skip_patterns = NULL
              WHERE code = 'rosen'
+               AND (
+                    heading_columns IS NULL
+                    OR TRIM(heading_columns) = ''
+                    OR REPLACE(heading_columns, ' ', '') = '商品コード,商品名,規格,数量,単価'
+               )
             """
         )
         _seed_clients(cur)

@@ -3,13 +3,14 @@ Per-client OCR routing — exact `code` only when a client is selected.
 
 Dropdown codes (UI):
   greenwald, national, props_japan, rosen, wald_delica, haibukiya,
-  sanchoku, joso, fusui_project, nanohana
+  sanchoku, joso, fusui_project
 
 Profiles:
   haibukiya_layout — haibukiya + national (shared 品目…備考 + date/変更 sheet)
   wald             — wald_delica
   rosen            — rosen (商品コード|商品名|入り数|原価|総数|dates; skip 特売/金額)
   joso             — joso
+  fusui            — fusui_project (商品コード|商品名|規格数量|C/S入数|数量|単価|金額)
   generic          — everyone else (no custom extractor)
 
 Never invent layouts for generic clients. Fuzzy name matching is only used
@@ -33,8 +34,9 @@ CLIENT_OCR_PROFILES: dict[str, str] = {
     "greenwald": "generic",
     "props_japan": "generic",
     "sanchoku": "generic",
-    "fusui_project": "generic",
-    "nanohana": "generic",
+    "fusui_project": "fusui",
+    "chiba santoku": "chiba_gunma",
+    "chiba_gunma":   "chiba_gunma",
 }
 
 KNOWN_CLIENT_CODES = frozenset(CLIENT_OCR_PROFILES.keys())

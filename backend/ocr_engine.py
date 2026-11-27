@@ -834,6 +834,7 @@ _JOSO_TARGET_HEADERS = ["OCR No.", "商品名", "規格", "納品数", "単価",
 # (keyword, semantic column index) — used to identify which header cell is which column
 _JOSO_KW_COL = [
     ("ocr",   0),
+    ("ocrno", 0),
     ("商品名",  1),
     ("規格",   2),
     ("納品数",  3),
@@ -841,6 +842,21 @@ _JOSO_KW_COL = [
     ("入数",   5),
     ("発注数",  6),
 ]
+
+# Fax OCR often splits 商品名 / 規格 into single glyphs.
+_JOSO_HEADER_FRAGMENTS = {
+    "商品名": ("商", "品", "名"),
+    "規格": ("規", "格"),
+}
+
+_JOSO_SPEC_HINT = re.compile(
+    r"(玉|本|枚|袋|箱|パック|カット|〜|～|/|ｇ|g|ｐ|p|P)",
+    re.IGNORECASE,
+)
+_JOSO_FUSED_OCR_NAME = re.compile(r"^(\d{2,4})(.+)$")
+_JOSO_PURE_NUM = re.compile(r"^\d{1,6}$")
+_JOSO_FOOTER_RE = re.compile(r"納品は|お願い|ご連絡|必着")
+_JOSO_JP_CHAR = re.compile(r"[ぁ-んァ-ン一-龯]")
 
 
 def _client_code(client_data: Optional[dict]) -> str:
@@ -859,8 +875,180 @@ def _is_joso_client(client_data: Optional[dict]) -> bool:
 
 def _is_joso_text(text: str) -> bool:
     """Return True when text contains enough 常総 order-sheet column keywords."""
-    t = text.lower()
-    return sum(1 for kw in _JOSO_COL_KEYWORDS if kw in t) >= 4
+    t = text.lower().replace(" ", "").replace("\u3000", "")
+    # Fax OCR often emits 商/品/名 and 規/格 as separate tokens; join handles that.
+    hits = sum(1 for kw in _JOSO_COL_KEYWORDS if kw in t)
+    if "商品名" not in t and "商" in t and "品" in t and "名" in t:
+        hits += 1
+    if "規格" not in t and "規" in t and "格" in t:
+        hits += 1
+    return hits >= 4
+
+
+_FUSUI_HEADERS = ["商品コード", "商品名", "規格数量", "C/S入数", "数量", "単価", "金額"]
+
+
+def _is_fusui_client(client_data: Optional[dict]) -> bool:
+    return _client_profile(client_data) == "fusui"
+
+
+def _fusui_compact(text: str) -> str:
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    return re.sub(r"[\s\u3000]+", "", raw)
+
+
+def _fusui_code(text: str) -> str:
+    compact = _fusui_compact(text)
+    return compact if re.fullmatch(r"\d{8,13}", compact) else ""
+
+
+def _fusui_money(text: str) -> str:
+    compact = _fusui_compact(text).replace("，", ",")
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+|\d{1,6}", compact):
+        return compact
+    return ""
+
+
+def _fusui_is_spec(text: str) -> bool:
+    """Pack size such as 10枚P or 10P. A bare number is 数量 or 単価, not a spec."""
+    compact = _fusui_compact(text)
+    if not compact or len(compact) > 8 or re.fullmatch(r"[\d,]+", compact):
+        return False
+    return bool(re.match(r"\d", compact))
+
+
+def _extract_fusui_rows(lines: list, image_path: str = "") -> Optional[dict]:
+    """風水プロジェクト発注書: one product line across seven printed columns.
+
+    The fax header is not a table header. A row is an order line when it has
+    a product code on the left and 数量 / 単価 / 金額 on the right.
+    """
+    items = _hai_items(lines)
+    if len(items) < 4:
+        return None
+    heights = sorted(it["h"] for it in items)
+    tol = max(8.0, heights[len(heights) // 2] * 0.85)
+    items.sort(key=lambda it: (it["y"], it["xc"]))
+    rows: list = []
+    cur: list = []
+    for it in items:
+        if not cur or abs(it["y"] - cur[0]["y"]) <= tol:
+            cur.append(it)
+        else:
+            rows.append(cur)
+            cur = [it]
+    if cur:
+        rows.append(cur)
+
+    page = _wald_load_gray(image_path) if image_path else None
+    sheet_rows = [_FUSUI_HEADERS]
+    for row in rows:
+        code_item = next((it for it in row if _fusui_code(it["text"])), None)
+        if not code_item:
+            continue
+        right_cut = code_item["xc"] + 350
+        money = [it for it in row if it["xc"] > right_cut and _fusui_money(it["text"])]
+        money.sort(key=lambda it: it["xc"])
+        if not money:
+            continue
+        qty = price = amount = cs = ""
+
+        def _as_amount(token, earlier) -> bool:
+            text = _fusui_money(token["text"])
+            if "," in text:
+                return True
+            try:
+                value = int(text.replace(",", ""))
+            except ValueError:
+                return False
+            others = []
+            for item in earlier:
+                try:
+                    others.append(int(_fusui_money(item["text"]).replace(",", "")))
+                except ValueError:
+                    continue
+            return bool(others) and value >= 1000 and value >= 5 * max(others)
+
+        if _as_amount(money[-1], money[:-1]):
+            amount = _fusui_money(money[-1]["text"])
+            rest = money[:-1]
+        else:
+            rest = money
+        if len(rest) >= 2:
+            qty = _fusui_money(rest[-2]["text"])
+            price = _fusui_money(rest[-1]["text"])
+        elif len(rest) == 1:
+            gap = (money[-1]["xc"] - rest[0]["xc"]) if amount else 0
+            # One column left of 金額 is 単価. Two columns left is 数量.
+            if amount and gap > 220:
+                qty = _fusui_money(rest[0]["text"])
+            elif amount:
+                price = _fusui_money(rest[0]["text"])
+            else:
+                qty = _fusui_money(rest[0]["text"])
+
+        if page is not None and price and qty and amount:
+            x0 = (money[0]["xr"] + money[1]["xl"]) / 2.0 if len(money) >= 2 else money[0]["xl"] - 8
+            x1 = (money[1]["xr"] + money[2]["xl"]) / 2.0 if len(money) >= 3 else money[-1]["xl"] - 4
+            reread = _hai_cell_digits(page, money[1]["y"] if len(money) >= 2 else money[0]["y"], x0, x1, 30, 0.3, 3)
+            if reread and (reread.endswith(price) or price.endswith(reread)) and len(reread) > len(price):
+                price = reread
+
+        name_parts = []
+        spec_items = []
+        money_ids = {id(it) for it in money}
+        middle = [
+            it for it in sorted(row, key=lambda item: item["xc"])
+            if it is not code_item and id(it) not in money_ids
+        ]
+        for it in middle:
+            if _fusui_is_spec(it["text"]):
+                spec_items.append(it)
+        # The pack size in 規格数量 is the rightmost spec. An earlier 10枚P
+        # is part of the printed product name.
+        spec_keep = spec_items[-1] if spec_items else None
+        for it in middle:
+            if spec_keep is not None and len(spec_items) >= 2 and it is spec_keep:
+                continue
+            name_parts.append(it["text"].strip())
+        spec = _fusui_compact(spec_keep["text"]) if spec_keep is not None else ""
+        name = re.sub(r"\s+", " ", " ".join(name_parts)).strip()
+        name = re.sub(r"(?<=[ぁ-んァ-ン一-龯])\s+(?=[ぁ-んァ-ン一-龯0-9])", "", name)
+        name = re.sub(r"(?<=[0-9P])\s+(?=[ぁ-んァ-ン一-龯])", "", name)
+        sheet_rows.append([
+            _fusui_code(code_item["text"]),
+            name,
+            spec,
+            cs,
+            qty,
+            price,
+            amount,
+        ])
+
+    if len(sheet_rows) <= 1:
+        return None
+    logger.info("風水プロジェクト OCR: extracted %d rows", len(sheet_rows) - 1)
+    return {
+        "name": "風水プロジェクト OCR",
+        "rows": sheet_rows,
+        "hasHeader": True,
+        "headerIdx": 0,
+    }
+
+
+def _attach_fusui_sheet(output: dict, client_data: Optional[dict]) -> None:
+    if not _is_fusui_client(client_data):
+        return
+    lines = (output.get("paddle") or {}).get("lines") or []
+    sheet = _extract_fusui_rows(lines, str(output.get("_wald_image") or ""))
+    if not sheet:
+        return
+    output.setdefault("custom_sheets", []).insert(0, sheet)
+    headers = sheet["rows"][0]
+    output["fusui_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in sheet["rows"][1:]
+    ]
 
 
 def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) -> None:
@@ -873,9 +1061,7 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
 
     if profile == "joso":
-        joso_sheet = _extract_joso_columns(output)
-        if joso_sheet:
-            output.setdefault("custom_sheets", []).insert(0, joso_sheet)
+        _attach_joso_sheet(output)
         return
     if profile == "wald":
         _attach_wald_delica_sheet(output, client_data)
@@ -886,15 +1072,19 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     if profile == "haibukiya_layout":
         _attach_haibukiya_sheet(output, client_data)
         return
+    if profile == "fusui":
+        _attach_fusui_sheet(output, client_data)
+        return
+    if profile == "chiba_gunma":
+        _attach_chiba_gunma_sheet(output, client_data)
+        return
     if profile == "generic":
         # Selected generic client: never invent a special layout.
         return
 
     # No client code selected — legacy text auto-detect (at most one path).
     if _is_joso_text(text):
-        joso_sheet = _extract_joso_columns(output)
-        if joso_sheet:
-            output.setdefault("custom_sheets", []).insert(0, joso_sheet)
+        if _attach_joso_sheet(output):
             return
     if _should_extract_wald(None, text):
         _attach_wald_delica_sheet(output, None)
@@ -936,76 +1126,265 @@ def _group_paddle_lines_by_row(lines: list, y_tolerance: int = 15) -> list:
     return rows
 
 
+def _joso_merge_header_fragments(header_row: list) -> list:
+    """Rebuild 商品名 / 規格 when PaddleOCR splits them into single glyphs."""
+    texts = [str(it.get("text") or "").strip() for it in header_row]
+    merged: list = []
+    i = 0
+    while i < len(header_row):
+        matched = False
+        for label, parts in _JOSO_HEADER_FRAGMENTS.items():
+            n = len(parts)
+            if i + n <= len(header_row) and tuple(texts[i:i + n]) == parts:
+                xs = [header_row[j]["x"] for j in range(i, i + n)]
+                xls = [header_row[j].get("xl", header_row[j]["x"]) for j in range(i, i + n)]
+                merged.append({
+                    "text": label,
+                    "x": sum(xs) / n,
+                    "y": header_row[i]["y"],
+                    "xl": min(xls),
+                })
+                i += n
+                matched = True
+                break
+        if matched:
+            continue
+        merged.append(header_row[i])
+        i += 1
+    return merged
+
+
+def _joso_header_keyword_hits(row: list) -> list:
+    """Return matched column keywords, including fragmented 商品名 / 規格."""
+    texts = [str(it.get("text") or "").strip() for it in row]
+    joined = "".join(texts).lower()
+    texts_low = [t.lower() for t in texts]
+    hits = []
+    for kw in _JOSO_COL_KEYWORDS:
+        if any(kw in t for t in texts_low) or kw in joined:
+            hits.append(kw)
+            continue
+        parts = _JOSO_HEADER_FRAGMENTS.get(kw)
+        if parts and any(
+            tuple(texts[i:i + len(parts)]) == parts
+            for i in range(len(texts) - len(parts) + 1)
+        ):
+            hits.append(kw)
+    return hits
+
+
+def _joso_split_fused_ocr_name(text: str) -> tuple:
+    """Split '78レタス' / '91大根(900Ｇ' into (ocr_no, name_fragment)."""
+    raw = str(text or "").strip()
+    m = _JOSO_FUSED_OCR_NAME.match(raw)
+    if not m:
+        return raw, ""
+    ocr_no, rest = m.group(1), m.group(2).strip()
+    if not rest or _JOSO_PURE_NUM.match(rest):
+        return raw, ""
+    # Name fragment should look like a product label, not a lone unit digit.
+    if _JOSO_JP_CHAR.search(rest) or re.search(r"[A-Za-z(（]", rest):
+        return ocr_no, rest
+    return raw, ""
+
+
+def _joso_is_spec_token(text: str) -> bool:
+    t = str(text or "").strip()
+    if not t or _JOSO_PURE_NUM.match(t):
+        return False
+    if _JOSO_SPEC_HINT.search(t):
+        return True
+    # Size continuation fragments split across OCR boxes.
+    if re.fullmatch(r"前後[)）]?", t):
+        return True
+    # Parenthetical size fragments: (900：前後 / [600〜800Ｇ
+    if re.search(r"[()（）\[\]【】]", t) and re.search(r"\d", t):
+        return True
+    return False
+
+
+def _joso_parse_data_row(row: list) -> Optional[list]:
+    """Parse one Paddle row into the 7 Joso columns."""
+    items = [it for it in row if str(it.get("text") or "").strip()]
+    if not items:
+        return None
+
+    joined = " ".join(it["text"].strip() for it in items)
+    if _JOSO_FOOTER_RE.search(joined):
+        return None
+
+    ocr_no = ""
+    name_parts: list = []
+    spec_parts: list = []
+    nums: list = []
+
+    for idx, it in enumerate(items):
+        t = it["text"].strip()
+        if not ocr_no and re.match(r"^\d", t):
+            maybe_no, fused_name = _joso_split_fused_ocr_name(t)
+            if fused_name:
+                ocr_no = maybe_no
+                name_parts.append(fused_name)
+                continue
+            if _JOSO_PURE_NUM.match(t):
+                ocr_no = t
+                continue
+        if _JOSO_PURE_NUM.match(t):
+            nxt = items[idx + 1]["text"].strip() if idx + 1 < len(items) else ""
+            # Fax OCR often reads printed '1/2' as '172' right before 本/カット.
+            if t in ("172", "12") and re.match(r"^(本|カット)", nxt):
+                spec_parts.append("1/2")
+                continue
+            nums.append(t)
+            continue
+        if _joso_is_spec_token(t):
+            spec_parts.append(t)
+            continue
+        name_parts.append(t)
+
+    if not ocr_no or not _JOSO_PURE_NUM.match(ocr_no):
+        return None
+
+    # Numeric columns on this form: 納品数, 単価, 入数, 発注数.
+    # When 入数 OCR drops out, only 3 numbers remain (納品数==発注数 typically).
+    nouhin = tanka = irisu = hacchu = ""
+    if len(nums) >= 4:
+        nouhin, tanka, irisu, hacchu = nums[0], nums[1], nums[2], nums[3]
+    elif len(nums) == 3:
+        nouhin, tanka, hacchu = nums[0], nums[1], nums[2]
+        irisu = "1"
+    elif len(nums) == 2:
+        nouhin, tanka = nums[0], nums[1]
+        irisu = "1"
+        hacchu = nouhin
+    elif len(nums) == 1:
+        # Lone survivor is usually 単価 when qty cells were dropped.
+        tanka = nums[0]
+        irisu = "1"
+
+    name = re.sub(r"\s+", " ", " ".join(name_parts)).strip()
+    name = re.sub(r"(?<=[ぁ-んァ-ン一-龯])\s+(?=[ぁ-んァ-ン一-龯0-9(（])", "", name)
+    spec = re.sub(r"\s+", " ", " ".join(spec_parts)).strip()
+
+    # Close product-name parentheses that OCR split onto the next token,
+    # e.g. name='大根(900Ｇ' + spec starts with '前後)'.
+    if name.count("(") > name.count(")") and re.match(r"^前後[)）]", spec):
+        frag, _, rest = spec.partition(" ")
+        name = (name + frag).strip()
+        spec = rest.strip()
+
+    # Skip orphan digit rows (e.g. a stray '11' from a mis-clustered 入数).
+    if not name and not spec and not nouhin and not tanka and not hacchu:
+        return None
+
+    return [ocr_no, name, spec, nouhin, tanka, irisu, hacchu]
+
+
 def _extract_joso_columns(output: dict) -> Optional[dict]:
     """Extract the 7 target columns from a 常総生協 order image via PaddleOCR lines.
 
-    Uses keyword-based column identification so that extra/decorative cells in the
-    header row (which previously inflated the boundary count and shifted all data
-    2 columns to the right) are ignored.  Only keyword-matched header cells
-    contribute to the column x-position map; each data item is then assigned to
-    whichever column centre is nearest.
+    Handles fax OCR quirks:
+      - header glyphs split as 商/品/名 and 規/格
+      - OCR No. fused with product name (78レタス)
+      - missing 入数 column (defaults to 1 when 3 numeric values remain)
+    Docling tables for this form are unreliable; Paddle line layout is the source of truth.
     """
     lines = output.get("paddle", {}).get("lines", [])
     if not lines:
         return None
 
-    rows = _group_paddle_lines_by_row(lines)
+    rows = _group_paddle_lines_by_row(lines, y_tolerance=18)
     if not rows:
         return None
 
-    # Find header row: must match at least 4 of the 7 column keywords
     header_idx = -1
     for i, row in enumerate(rows):
-        texts_low = [item["text"].lower() for item in row]
-        if sum(1 for kw in _JOSO_COL_KEYWORDS if any(kw in t for t in texts_low)) >= 4:
+        if len(_joso_header_keyword_hits(row)) >= 4:
             header_idx = i
             break
     if header_idx < 0:
         return None
 
-    header_row = rows[header_idx]
-
-    # Build column-position map using ONLY keyword-matched header cells.
-    # Extra/decorative cells (not matching any known column keyword) are ignored,
-    # preventing their x-positions from creating false column boundaries.
-    col_x: dict = {}  # semantic col index (0-6) -> x centre
+    header_row = _joso_merge_header_fragments(rows[header_idx])
+    col_x: dict = {}
     for item in header_row:
-        text_low = item["text"].lower()
+        text_low = str(item.get("text") or "").lower()
         for kw, ci in _JOSO_KW_COL:
             if kw in text_low and ci not in col_x:
                 col_x[ci] = item["x"]
                 break
 
-    if len(col_x) < 4:
-        return None
-
-    n_cols = 7
-
-    def _nearest_col(x: float) -> int:
-        """Return the semantic column index whose x-centre is closest to x."""
-        return min(col_x, key=lambda ci: abs(col_x[ci] - x))
-
     sheet_rows = [_JOSO_TARGET_HEADERS]
     for row in rows[header_idx + 1:]:
-        cells = [""] * n_cols
-        for item in row:
-            ci = _nearest_col(item["x"])
-            t = item["text"].strip()
-            cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
-        # Only keep rows where the first cell looks like an OCR number (integer)
-        if cells[0].strip() and re.match(r"^\d+$", cells[0].strip().replace(" ", "")):
-            sheet_rows.append(cells)
+        parsed = _joso_parse_data_row(row)
+        if not parsed:
+            continue
+        # If header x-map is complete, refine name/spec by nearest column when
+        # the sequential parse left name empty but tokens existed.
+        if len(col_x) >= 6 and not parsed[1]:
+            cells = [""] * 7
+
+            def _nearest_col(x: float) -> int:
+                return min(col_x, key=lambda ci: abs(col_x[ci] - x))
+
+            for item in row:
+                ci = _nearest_col(item["x"])
+                t = item["text"].strip()
+                cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
+            if cells[0]:
+                ocr_no, fused = _joso_split_fused_ocr_name(cells[0])
+                cells[0] = ocr_no
+                if fused:
+                    cells[1] = (fused + " " + cells[1]).strip()
+            if cells[0] and _JOSO_PURE_NUM.match(cells[0].replace(" ", "")):
+                parsed = [
+                    cells[0].replace(" ", ""),
+                    cells[1],
+                    cells[2],
+                    cells[3] or parsed[3],
+                    cells[4] or parsed[4],
+                    cells[5] or parsed[5] or "1",
+                    cells[6] or parsed[6],
+                ]
+        sheet_rows.append(parsed)
 
     if len(sheet_rows) <= 1:
         return None
 
-    logger.info("常総生協 OCR: extracted %d data rows with %d columns", len(sheet_rows) - 1, n_cols)
+    logger.info("常総生協 OCR: extracted %d data rows with %d columns", len(sheet_rows) - 1, 7)
     return {
         "name":      "常総生協 OCR",
         "rows":      sheet_rows,
         "hasHeader": True,
         "headerIdx": 0,
+        "clientHeaders": list(_JOSO_TARGET_HEADERS),
     }
+
+
+def _attach_joso_sheet(output: dict) -> bool:
+    """Attach 常総 custom sheet + dict rows; replace Docling garbage tables."""
+    joso_sheet = _extract_joso_columns(output)
+    if not joso_sheet:
+        return False
+    output.setdefault("custom_sheets", []).insert(0, joso_sheet)
+    headers = joso_sheet["rows"][0]
+    extracted = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in joso_sheet["rows"][1:]
+    ]
+    output["joso_extracted_rows"] = extracted
+    # Prefer structured sheet over Docling's 3-column fax garbage in the UI.
+    output["tables"] = [{
+        "caption": "常総生協 OCR",
+        "markdown": "",
+        "data": [dict(r) for r in extracted],
+        "shape": [len(extracted), len(headers)],
+        "source": "joso_paddle",
+        "client_headers": list(headers),
+        "client_extracted_rows": extracted,
+        "client_header_found_at": 0,
+    }]
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1692,6 +2071,8 @@ def _hai_date_label(text: str) -> str:
     compact = _hai_compact(text)
     compact = re.sub(r"[（(][月火水木金土日]曜?[）)]", "", compact)
     compact = compact.replace("曜日", "").replace("曜", "")
+    # Strip trailing 日 from M月D日 full-date notation (e.g. 11月10日 → 11月10).
+    compact = re.sub(r"(?<=\d)日(?!\d)", "", compact)
     if not compact or re.search(r"[^\d/月.]", compact):
         return ""
     match = _HAI_DATE_RE.fullmatch(compact)
@@ -2344,12 +2725,309 @@ def _hai_lines_from_pdf(pdf_path: str) -> list:
     return lines
 
 
+# ---------------------------------------------------------------------------
+# 千葉_群馬 (三徳) weekly order sheet
+# Layout: 商品名 | 産地 | 規格 | 09/21（日）…09/27（土） | 総計
+# 総計 is the RIGHTMOST column, after all day columns.
+# ---------------------------------------------------------------------------
+
+_CHIBA_GUNMA_LEFT_FIXED = ["商品名", "産地", "規格"]
+_CHIBA_GUNMA_SPEC_RE = re.compile(
+    r"\d+[袋箱個玉束本p]|パック|ケース|入り", re.IGNORECASE
+)
+_CHIBA_GUNMA_QTY_RE = re.compile(r"^\d{1,5}$")
+
+
+def _chiba_gunma_content_role(text: str) -> str:
+    t = (text or "").strip()
+    if not t:
+        return ""
+    c = _hai_compact(t)
+    if _ROSEN_ORIGIN_RE.match(c):
+        return "origin"
+    if _CHIBA_GUNMA_SPEC_RE.search(c):
+        return "spec"
+    if _CHIBA_GUNMA_QTY_RE.match(c):
+        return "qty"
+    return "name"
+
+
+def _extract_chiba_gunma_rows(lines: list) -> Optional[list]:
+    """
+    Extract 千葉_群馬 weekly order form:
+    商品名 | 産地 | 規格 | M/D（曜）×N | 総計
+    Total (総計) sits to the RIGHT of all day columns.
+    """
+    items = _hai_items(lines)
+    if not items:
+        return None
+
+    rough_dates = [it for it in items if _rosen_date_label(it["text"])]
+
+    # Weekday-only fallback: form header may show 日/月/火/水/木/金/土 without M/D dates.
+    _WEEKDAY_SOLO_RE = re.compile(r"^[（(]?[月火水木金土日][）)]?$")
+    _using_wd_only = False
+    if len(rough_dates) < 3:
+        wd_only = [it for it in items if _WEEKDAY_SOLO_RE.match(_hai_compact(it["text"] or ""))]
+        if len(wd_only) >= 3:
+            rough_dates = wd_only
+            _using_wd_only = True
+            logger.debug("千葉_群馬 OCR: using weekday-only date detection (%d items)", len(wd_only))
+        else:
+            logger.debug("千葉_群馬 OCR: insufficient date anchors (M/D=%d, weekday-only=%d)", len(rough_dates), len(wd_only))
+            return None
+
+    _y_bk: dict = {}
+    for it in rough_dates:
+        bk = round(it["y"] / 20) * 20
+        _y_bk[bk] = _y_bk.get(bk, 0) + 1
+    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
+    hdr_h = max((it["h"] for it in rough_dates if abs(it["y"] - hdr_y) < 12), default=14.0)
+    HDR_TOL = max(14.0, min(24.0, hdr_h * 1.15))
+    hdr_bottom = hdr_y + HDR_TOL
+
+    hdr_band = [it for it in items if abs(it["y"] - hdr_y) <= HDR_TOL]
+
+    if _using_wd_only:
+        # Build date_anchors directly from weekday positions (no M/D pairing).
+        paired_wd: list = []
+        for it in hdr_band:
+            c = _hai_compact(it["text"] or "")
+            if _WEEKDAY_SOLO_RE.match(c):
+                wd = c.strip("（）()")
+                paired_wd.append({"xc": it["xc"], "label": f"（{wd}）", "y": it["y"]})
+        paired = paired_wd
+    else:
+        paired = _rosen_pair_date_weekdays(hdr_band)
+
+    date_anchors: list = []
+    seen_day: set = set()
+    seen_xc: list = []
+    for d in sorted(paired, key=lambda a: a["xc"]):
+        # Use the full label as the uniqueness key so weekday-only labels like
+        # "（日）" are not all collapsed to the same empty string key.
+        day_key = d["label"]
+        if day_key in seen_day:
+            continue
+        # Suppress true duplicates (same word detected twice at the same position)
+        # but keep distinct columns that are simply narrow (threshold reduced to 8pt).
+        if any(abs(d["xc"] - sx) < 8 for sx in seen_xc):
+            continue
+        seen_day.add(day_key)
+        seen_xc.append(d["xc"])
+        date_anchors.append({"xc": d["xc"], "label": d["label"]})
+    if len(date_anchors) < 3:
+        logger.debug("千葉_群馬 OCR: not enough distinct date anchors after dedup (%d)", len(date_anchors))
+        return None
+
+    first_date_xc = date_anchors[0]["xc"]
+    last_date_xc  = date_anchors[-1]["xc"]
+
+    # Pitch = median gap between consecutive date columns
+    if len(date_anchors) >= 2:
+        pitches = [date_anchors[i + 1]["xc"] - date_anchors[i]["xc"]
+                   for i in range(len(date_anchors) - 1)]
+        date_pitch = sorted(pitches)[len(pitches) // 2]
+    else:
+        date_pitch = 40.0
+
+    left_cut  = first_date_xc - 10            # left boundary of date zone
+    right_cut = last_date_xc  + date_pitch * 0.55  # right boundary of date zone; beyond → 総計
+
+    # Date zone bounds (midpoints between adjacent anchors, capped by right_cut)
+    date_bounds = [left_cut]
+    for i in range(len(date_anchors) - 1):
+        date_bounds.append((date_anchors[i]["xc"] + date_anchors[i + 1]["xc"]) / 2.0)
+    date_bounds.append(right_cut)
+
+    def _date_col_cg(xc_val: float) -> int:
+        for i in range(len(date_anchors)):
+            if date_bounds[i] <= xc_val < date_bounds[i + 1]:
+                return i
+        return len(date_anchors) - 1
+
+    # Header: left fixed | dates | 総計
+    n_left = len(_CHIBA_GUNMA_LEFT_FIXED)
+    n_dates = len(date_anchors)
+    total_idx = n_left + n_dates          # index of 総計 column
+    header = list(_CHIBA_GUNMA_LEFT_FIXED) + [a["label"] for a in date_anchors] + ["総計"]
+
+    skip_texts = {"商品名", "産地", "規格", "総計"}
+    body = [
+        it for it in items
+        if it["y"] > hdr_bottom
+        and not _rosen_date_label(it["text"])
+        and not _ROSEN_WD_ONLY_RE.match(_hai_compact(it["text"]) or "")
+        and _hai_compact(it["text"]) not in skip_texts
+    ]
+    if not body:
+        return None
+
+    body_sorted = sorted(body, key=lambda a: a["y"])
+    heights = sorted(it["h"] for it in body_sorted) or [14.0]
+    med_h = heights[len(heights) // 2]
+    gap = max(16.0, med_h * 1.15)
+    clusters: list = []
+    cur = [body_sorted[0]]
+    for it in body_sorted[1:]:
+        if it["y"] - cur[-1]["y"] <= gap:
+            cur.append(it)
+        else:
+            clusters.append(cur)
+            cur = [it]
+    clusters.append(cur)
+
+    sheet_rows: list = [header]
+
+    def _put_cg(cells: list, idx: int, val: str) -> None:
+        val = (val or "").strip()
+        if not val:
+            return
+        cells[idx] = f"{cells[idx]} {val}".strip() if cells[idx] else val
+
+    for cl in clusters:
+        cells = [""] * len(header)
+        name_bits: list = []
+        pending_qty: list = []
+
+        for it in sorted(cl, key=lambda a: (a["y"], a["xc"])):
+            t = it["text"].strip()
+            if not t:
+                continue
+            xc = it["xc"]
+
+            if xc > right_cut:
+                # 総計 zone (right of all date columns)
+                _put_cg(cells, total_idx, t)
+                continue
+            if xc >= left_cut:
+                # Date zone
+                _put_cg(cells, n_left + _date_col_cg(xc), t)
+                continue
+
+            # Left fixed zone
+            role = _chiba_gunma_content_role(t)
+            if role == "origin":
+                _put_cg(cells, 1, t)
+            elif role == "spec":
+                _put_cg(cells, 2, t)
+            elif role == "qty":
+                pending_qty.append(it)
+            else:
+                name_bits.append(t)
+
+        if name_bits:
+            _put_cg(cells, 0, " ".join(name_bits))
+
+        # Bare integers left of left_cut: assign by x-proximity to 規格 or 総計
+        # (they can't be day qtys since they're left of the date zone)
+        for it in pending_qty:
+            t = it["text"].strip()
+            _put_cg(cells, 2, t)   # treat as 規格 when ambiguous left-side number
+
+        if not cells[0].strip():
+            continue
+        sheet_rows.append(cells)
+
+    if len(sheet_rows) <= 1:
+        return None
+    logger.info("千葉_群馬 OCR: extracted %d rows", len(sheet_rows) - 1)
+    return sheet_rows
+
+
+def _chiba_gunma_from_docling(output: dict):
+    """
+    Third-pass fallback: reconstruct the sheet from Docling table data.
+    Scans each table's first few rows for a sub-header row that contains
+    ≥3 M/D date-like cells and promotes it to column headers.
+    """
+    tables = (output.get("tables")
+              or (output.get("docling") or {}).get("tables")
+              or [])
+    for tbl in tables:
+        data = tbl.get("data") or []
+        if len(data) < 3:
+            continue
+        # Find the first row (within the first 4) that has ≥3 date-looking cells.
+        date_row_idx = None
+        for ri in range(min(4, len(data))):
+            row_strs = [str(c or "").strip() for c in (data[ri] or [])]
+            if sum(1 for s in row_strs if _hai_date_label(s)) >= 3:
+                date_row_idx = ri
+                break
+        if date_row_idx is None:
+            continue
+        date_row = [str(c or "").strip() for c in (data[date_row_idx] or [])]
+        date_col_idxs = [ci for ci, s in enumerate(date_row) if _hai_date_label(s)]
+        n_cols = len(date_row)
+        # First 3 non-date columns → 商品名 / 産地 / 規格
+        fixed_idxs = [ci for ci in range(n_cols) if ci not in date_col_idxs][:3]
+        # Remaining non-date, non-fixed columns → 総計 is the last one
+        rest_idxs = [ci for ci in range(n_cols)
+                     if ci not in date_col_idxs and ci not in fixed_idxs]
+        total_idx = rest_idxs[-1] if rest_idxs else None
+        date_labels = [date_row[ci] for ci in date_col_idxs]
+        header = list(_CHIBA_GUNMA_LEFT_FIXED) + date_labels + ["総計"]
+        all_idxs = fixed_idxs + date_col_idxs + ([total_idx] if total_idx is not None else [])
+        body = []
+        for ri in range(date_row_idx + 1, len(data)):
+            row_strs = [str(c or "").strip() for c in (data[ri] or [])]
+            out_row = [row_strs[ci] if ci < len(row_strs) else "" for ci in all_idxs]
+            if any(v for v in out_row):
+                body.append(out_row)
+        if body:
+            logger.info("千葉_群馬 OCR: extracted %d rows from Docling table (date_row=%d)",
+                        len(body), date_row_idx)
+            return [header] + body
+    return None
+
+
+def _attach_chiba_gunma_sheet(output: dict, client_data: Optional[dict]) -> None:
+    rows = None
+    pdf_path = str(output.get("_hai_pdf") or "")
+    if pdf_path:
+        pdf_lines = _hai_lines_from_pdf(pdf_path)
+        logger.debug("千葉_群馬 OCR: pdf_lines=%d from %s", len(pdf_lines), pdf_path)
+        if pdf_lines:
+            rows = _extract_chiba_gunma_rows(pdf_lines)
+            if rows:
+                logger.info("千葉_群馬 OCR: extracted %d rows from PDF text layer", len(rows) - 1)
+            else:
+                logger.debug("千葉_群馬 OCR: PDF text-layer extraction returned None, trying paddle")
+    if not rows:
+        ocr_lines = (output.get("paddle") or {}).get("lines") or []
+        logger.debug("千葉_群馬 OCR: paddle lines=%d", len(ocr_lines))
+        if ocr_lines:
+            rows = _extract_chiba_gunma_rows(ocr_lines)
+            if rows:
+                logger.info("千葉_群馬 OCR: extracted %d rows from paddle OCR", len(rows) - 1)
+            else:
+                logger.debug("千葉_群馬 OCR: paddle extraction returned None, trying Docling table")
+    if not rows:
+        rows = _chiba_gunma_from_docling(output)
+        if not rows:
+            logger.warning("千葉_群馬 OCR: all three extraction paths returned None")
+    if not rows:
+        return
+    output.setdefault("custom_sheets", []).insert(
+        0, {"name": "千葉_群馬 OCR", "rows": rows, "headerIdx": 0, "hasHeader": True}
+    )
+    headers = rows[0]
+    output["chiba_gunma_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in rows[1:]
+    ]
+
+
 # ローゼン: printed 商品コード/名・入り数/原価/総数/dates →
 # output 商品コード | 商品名 | 入り数 | 原価 | 総数 | dates
 # (特売 and 金額 are skipped — not data columns)
 _ROSEN_OUT_FIXED = ["商品コード", "商品名", "入り数", "原価", "総数"]
 _ROSEN_DATE_WD_RE = re.compile(
     r"(\d{1,2})\s*[/／]\s*(\d{1,2})\s*[（(]\s*([月火水木金土日])\s*[）)]"
+)
+_ROSEN_DATE_WD_RE2 = re.compile(
+    r"(\d{1,2})月(\d{1,2})日?\s*[（(]\s*([月火水木金土日])\s*[）)]"
 )
 _ROSEN_JAN_RE = re.compile(r"(\d{8,14})")
 _ROSEN_COST_RE = re.compile(r"^\d{1,5}(?:[.,]\d{1,2})$")
@@ -2381,6 +3059,9 @@ def _rosen_date_label(text: str) -> str:
     m = _ROSEN_DATE_WD_RE.search(compact)
     if m:
         return f"{int(m.group(1))}/{int(m.group(2))}（{m.group(3)}）"
+    m2 = _ROSEN_DATE_WD_RE2.search(compact)
+    if m2:
+        return f"{int(m2.group(1))}/{int(m2.group(2))}（{m2.group(3)}）"
     raw = _hai_date_label(text)
     return raw or ""
 
@@ -2446,8 +3127,8 @@ def _rosen_content_role(text: str) -> str:
 
 def _extract_rosen_rows(lines: list) -> Optional[list]:
     """
-    Extract Rosen weekly list into client heading columns:
-    商品コード | 商品名 | 規格 | 数量 | 単価 | M/D（曜）×N
+    Extract Rosen weekly list into the printed columns:
+    商品コード | 商品名 | 入り数 | 原価 | 総数 | M/D（曜）×N
     (特売 / 金額 are omitted.)
     """
     items = _hai_items(lines)

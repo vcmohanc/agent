@@ -1,4 +1,4 @@
-"""ローゼン OCR: 商品コード|商品名|規格|数量|単価|dates — JAN split; skip 特売/金額."""
+"""ローゼン OCR: 商品コード|商品名|入り数|原価|総数|dates — JAN split; skip 特売/金額."""
 from __future__ import annotations
 
 import sys
@@ -60,6 +60,42 @@ def _sample_lines() -> list:
     return lines
 
 
+def test_rosen_total_stays_left_of_first_date():
+    """11.5.pdf: 総数 6 sits closer to the 11/5 header than to the 総数 header."""
+    lines = [
+        _line("商品コード", 22, 80, 68, 80),
+        _line("商品名", 22, 70, 79, 90),
+        _line("特売", 316, 340, 68, 80),
+        _line("入り数", 356, 390, 73, 85),
+        _line("原価", 417, 440, 73, 85),
+        _line("総数", 467, 490, 73, 85),
+        _line("11/5", 503, 522, 73, 85),
+        _line("(木)", 524, 545, 73, 85),
+        _line("11/6", 548, 567, 73, 85),
+        _line("(金)", 569, 590, 73, 85),
+        _line("11/7", 593, 612, 73, 85),
+        _line("(土)", 614, 635, 73, 85),
+        _line("11/8", 638, 657, 73, 85),
+        _line("(日)", 659, 680, 73, 85),
+        _line("4922396000128", 23, 120, 90, 100),
+        _line("特別栽培ベビーリーフ４０ｇパック", 23, 160, 101, 112),
+        _line("1パック", 356, 390, 95, 106),
+        _line("170.00", 410, 445, 95, 106),
+        _line("6", 488, 496, 94, 105),
+        _line("4", 532, 540, 94, 105),
+        _line("2", 622, 630, 94, 105),
+    ]
+    rows = eng._extract_rosen_rows(lines)
+    assert rows is not None
+    hdr = rows[0]
+    row = rows[1]
+    assert row[hdr.index("総数")] == "6"
+    assert row[hdr.index("11/5（木）")] == ""
+    assert row[hdr.index("11/6（金）")] == "4"
+    assert row[hdr.index("11/8（日）")] == "2"
+    print("test_rosen_total_stays_left_of_first_date: PASSED")
+
+
 def test_rosen_profile_is_isolated():
     assert client_ocr.profile_for_code("rosen") == "rosen"
     assert client_ocr.profile_for_code("greenwald") == "generic"
@@ -72,7 +108,7 @@ def test_rosen_splits_jan_and_maps_columns():
     rows = eng._extract_rosen_rows(_sample_lines())
     assert rows is not None
     hdr = rows[0]
-    assert hdr[:5] == ["商品コード", "商品名", "規格", "数量", "単価"]
+    assert hdr[:5] == ["商品コード", "商品名", "入り数", "原価", "総数"]
     assert "金額" not in hdr
     assert "特売" not in hdr
     assert "11/5（木）" in hdr
@@ -82,11 +118,11 @@ def test_rosen_splits_jan_and_maps_columns():
     r1 = rows[1]
     assert r1[0] == "4922396000128"
     assert "ベビーリーフ" in r1[1]
-    assert "千葉" in r1[1]
+    assert "千葉" not in r1[1]
     assert r1[0] not in r1[1]  # digits-only code, not jammed into name
-    assert r1[2] == "1パック"  # 規格
-    assert r1[3] == "6"  # 数量 ← 総数
-    assert r1[4] == "170.00"  # 単価 ← 原価
+    assert r1[2] == "1パック"
+    assert r1[3] == "170.00"
+    assert r1[4] == "6"
     i5 = hdr.index("11/5（木）")
     i6 = hdr.index("11/6（金）")
     i7 = hdr.index("11/7（土）")
@@ -110,9 +146,9 @@ def test_rosen_not_applied_to_other_clients():
     assert output["custom_sheets"][0]["name"] == "ローゼン OCR"
     row0 = output["rosen_extracted_rows"][0]
     assert row0["商品コード"] == "4922396000128"
-    assert row0["規格"] == "1パック"
-    assert row0["単価"] == "170.00"
-    assert row0["数量"] == "6"
+    assert row0["入り数"] == "1パック"
+    assert row0["原価"] == "170.00"
+    assert row0["総数"] == "6"
     print("test_rosen_not_applied_to_other_clients: PASSED")
 
 
@@ -140,6 +176,7 @@ def test_rosen_split_helper():
 
 
 if __name__ == "__main__":
+    test_rosen_total_stays_left_of_first_date()
     test_rosen_profile_is_isolated()
     test_rosen_splits_jan_and_maps_columns()
     test_rosen_not_applied_to_other_clients()

@@ -22,7 +22,6 @@ DROPDOWN_CODES = [
     "sanchoku",
     "joso",
     "fusui_project",
-    "nanohana",
 ]
 
 EXPECTED_PROFILES = {
@@ -34,8 +33,7 @@ EXPECTED_PROFILES = {
     "haibukiya": "haibukiya_layout",
     "sanchoku": "generic",
     "joso": "joso",
-    "fusui_project": "generic",
-    "nanohana": "generic",
+    "fusui_project": "fusui",
 }
 
 
@@ -74,7 +72,7 @@ def test_is_client_helpers_are_code_exact():
 
 def test_router_runs_only_matching_profile():
     """Selected generic clients must not receive custom sheets from other extractors."""
-    for code in ("greenwald", "props_japan", "sanchoku", "fusui_project", "nanohana"):
+    for code in ("greenwald", "props_japan", "sanchoku", "fusui_project"):
         out = _empty_output()
         # Seed text that would tempt every heuristic.
         out["fused_text"] = "灰吹屋 ワルドデリカ 常総生協 ローゼン 品目 JAN 栽培 デリカフーズ 商品名 日曜日"

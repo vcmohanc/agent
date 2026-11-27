@@ -725,8 +725,6 @@ TODAY_NATIONAL_AZABU_JSON = RESULT_DIR / "today_order_national_azabu.json"
 TODAY_NATIONAL_AZABU_XLSX = FRONTEND_DIR / "static" / "national_azabu_order.xlsx"
 TODAY_FUSUI_JSON = RESULT_DIR / "today_order_fusui.json"
 TODAY_FUSUI_XLSX = FRONTEND_DIR / "static" / "fusui_order.xlsx"
-TODAY_NANOHANA_JSON = RESULT_DIR / "today_order_nanohana.json"
-TODAY_NANOHANA_XLSX = FRONTEND_DIR / "static" / "nanohana_order.xlsx"
 TODAY_GREENWORLD_JSON = RESULT_DIR / "today_order_greenworld.json"
 TODAY_GREENWORLD_XLSX = FRONTEND_DIR / "static" / "greenworld_order.xlsx"
 TODAY_ROSEN_JSON = RESULT_DIR / "today_order_rosen.json"
@@ -741,7 +739,6 @@ _TODAY_PROPS_COLS = 10
 _TODAY_TSUKIJI_COLS = 11
 _TODAY_NATIONAL_AZABU_COLS = 20  # 品目…備考 + Mon/変更…Sat/変更 (12 date cols)
 _TODAY_FUSUI_COLS = 7
-_TODAY_NANOHANA_COLS = 6
 _TODAY_GREENWORLD_COLS = 7
 _TODAY_ROSEN_COLS = 13
 _TODAY_WORLDDELICA_COLS = 5
@@ -764,8 +761,6 @@ def _get_today_format_cfg(fmt: str) -> tuple[str, int, Path, Path]:
         return "national_azabu", _TODAY_NATIONAL_AZABU_COLS, TODAY_NATIONAL_AZABU_JSON, TODAY_NATIONAL_AZABU_XLSX
     if key in ("fusui", "fusui_project", "風水プロジェクト", "ゆうき市場"):
         return "fusui", _TODAY_FUSUI_COLS, TODAY_FUSUI_JSON, TODAY_FUSUI_XLSX
-    if key in ("nanohana", "nanohana_coop", "なのはな", "なのはな生協", "なのはな生活協同組合"):
-        return "nanohana", _TODAY_NANOHANA_COLS, TODAY_NANOHANA_JSON, TODAY_NANOHANA_XLSX
     if key in ("greenworld", "グリーンワールド", "グリーンワールド株式会社"):
         return "greenworld", _TODAY_GREENWORLD_COLS, TODAY_GREENWORLD_JSON, TODAY_GREENWORLD_XLSX
     if key in ("rosen", "相鉄ローゼン", "株式会社相鉄ローゼン"):
@@ -923,41 +918,6 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
         ]
         for _ in range(4):
             rows.append({"type": "data", "cells": [""] * _TODAY_FUSUI_COLS})
-        return rows
-
-    if fmt == "nanohana":
-        rows = [
-            {"type": "title",  "cells": ["発注書　なのはな生活協同組合"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
-            {"type": "meta",   "cells": ["宛先：株式会社ベジコープ 御中　／　発注番号：0455971　／　担当：渡邊"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
-            {"type": "meta",   "cells": ["発注日：2026年10月23日（金）　／　10月4回　／　納品日：2026年10月29日（木）　／　納品場所：なのはな生活協同組合"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
-            {"type": "meta",   "cells": ["発注元：〒263-0001 千葉市稲毛区長沼原町678-2　TEL 043-216-7087　FAX 043-215-0510"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
-            {"type": "spacer", "cells": [""] * _TODAY_NANOHANA_COLS},
-            {"type": "header", "cells": ["注文No.", "商品名", "規格容量", "納入価格（円）", "総数（P）", "金額（円）"]},
-            {"type": "item",   "cells": ["648", "有機じゃが芋", "600g", "230.0", "23", "5,290"]},
-            {"type": "item",   "cells": ["650", "有機玉ねぎ", "600g", "230.0", "30", "6,900"]},
-            {"type": "item",   "cells": ["658", "有機ルッコラ", "50g", "120.0", "12", "1,440"]},
-            {"type": "item",   "cells": ["665", "有機生しい茸（菌床）", "90g", "178.0", "17", "3,026"]},
-            {"type": "item",   "cells": ["666", "有機きくらげ", "60g", "147.0", "14", "2,058"]},
-            {"type": "item",   "cells": ["667", "有機たもぎたけ", "100g", "210.0", "13", "2,730"]},
-            {"type": "item",   "cells": ["668", "じゃが芋", "500g", "165.0", "12", "1,980"]},
-            {"type": "item",   "cells": ["669", "じゃが芋", "1kg", "280.0", "26", "7,280"]},
-            {"type": "item",   "cells": ["672", "玉ねぎ", "500g", "165.0", "40", "6,600"]},
-            {"type": "item",   "cells": ["673", "玉ねぎ", "1kg", "265.0", "80", "21,200"]},
-            {"type": "item",   "cells": ["675", "ごぼう（カット）", "200g", "160.0", "36", "5,760"]},
-            {"type": "item",   "cells": ["680", "大根（カット）", "1本分", "180.0", "59", "10,620"]},
-            {"type": "item",   "cells": ["681", "大根（ハーフ）", "1/2本", "120.0", "53", "6,360"]},
-            {"type": "item",   "cells": ["687", "白菜", "1個", "290.0", "25", "7,250"]},
-            {"type": "item",   "cells": ["688", "ミニ白菜", "1個", "155.0", "80", "12,400"]},
-            {"type": "item",   "cells": ["689", "キャベツ", "1個", "190.0", "102", "19,380"]},
-            {"type": "item",   "cells": ["705", "葉ねぎ", "100g", "130.0", "47", "6,110"]},
-            {"type": "item",   "cells": ["199401", "長ねぎ（カット）", "300g", "280.0", "25", "7,000"]},
-            {"type": "data",   "cells": ["合計", "", "", "", "694", "133,384"]},
-            {"type": "spacer", "cells": [""] * _TODAY_NANOHANA_COLS},
-            {"type": "note",   "cells": ["※ 午前着指定で発送をお願いします。"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
-            {"type": "note",   "cells": ["※ 金額は納入価格×総数で算出した参考値です（原本には記載なし）。"] + [""] * (_TODAY_NANOHANA_COLS - 1)},
-        ]
-        for _ in range(4):
-            rows.append({"type": "data", "cells": [""] * _TODAY_NANOHANA_COLS})
         return rows
 
     if fmt == "greenworld":
@@ -1133,10 +1093,6 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
         col_widths = {"A": 14.0, "B": 42.0, "C": 10.0, "D": 8.0, "E": 9.0, "F": 11.0, "G": 11.0}
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
-    elif fmt == "nanohana":
-        col_widths = {"A": 12.0, "B": 28.0, "C": 12.0, "D": 15.0, "E": 12.0, "F": 15.0}
-        for col_letter, width in col_widths.items():
-            ws.column_dimensions[col_letter].width = width
     elif fmt == "greenworld":
         col_widths = {"A": 7.0, "B": 36.0, "C": 12.0, "D": 9.0, "E": 10.0, "F": 12.0, "G": 12.0}
         for col_letter, width in col_widths.items():
@@ -1203,8 +1159,6 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                 is_num_col = (5 <= c_idx <= 10)
             elif fmt == "fusui":
                 is_num_col = (c_idx >= 3)
-            elif fmt == "nanohana":
-                is_num_col = (c_idx >= 4)
             elif fmt == "greenworld":
                 is_num_col = (c_idx >= 4)
             elif fmt == "rosen":
@@ -1236,8 +1190,6 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                     horiz = "center" if (1 <= c_idx <= 2 or c_idx == 4 or 5 <= c_idx <= 10) else ("left" if c_idx == 3 or c_idx == 11 else "center")
                 elif fmt == "fusui":
                     horiz = "left" if c_idx == 2 else ("right" if c_idx >= 3 else "center")
-                elif fmt == "nanohana":
-                    horiz = "left" if c_idx == 2 else ("right" if c_idx >= 4 else "center")
                 elif fmt == "greenworld":
                     horiz = "left" if c_idx == 2 else ("right" if c_idx >= 4 else "center")
                 elif fmt == "rosen":
@@ -1310,17 +1262,6 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                         cell.alignment = Alignment(horizontal="right", vertical="center")
                     else:
                         cell.alignment = Alignment(horizontal="center", vertical="center")
-                elif fmt == "nanohana":
-                    first_cell = str(cells[0] if len(cells) > 0 else "").strip()
-                    if first_cell == "合計":
-                        cell.font = font_summary
-                        cell.fill = fill_summary
-                    if c_idx in (1, 3):
-                        cell.alignment = Alignment(horizontal="center", vertical="center")
-                    elif c_idx == 2:
-                        cell.alignment = Alignment(horizontal="left", vertical="center")
-                    elif c_idx >= 4:
-                        cell.alignment = Alignment(horizontal="right", vertical="center")
                 elif fmt == "greenworld":
                     first_cell = str(cells[0] if len(cells) > 0 else "").strip()
                     if first_cell == "合計（ケース数）":
@@ -1375,7 +1316,6 @@ _DEFAULT_FORMAT_LIST: list[dict] = [
     {"key": "national_azabu", "label": "ナショナル麻布株式会社御中",        "tab": "ナショナル麻布 発注書"},
     {"key": "tsukiji",        "label": "築地産直ファーム（千葉分）",        "tab": "築地産直ファーム"},
     {"key": "fusui",          "label": "株式会社風水プロジェクト",          "tab": "風水プロジェクト 発注書"},
-    {"key": "nanohana",       "label": "なのはな生活協同組合",              "tab": "なのはな生協 発注書"},
     {"key": "greenworld",     "label": "グリーンワールド株式会社",          "tab": "グリーンワールド 発注書"},
     {"key": "rosen",          "label": "株式会社相鉄ローゼン",              "tab": "ローゼン 発注リスト"},
     {"key": "worlddelica",    "label": "株式会社ワールドデリカ",            "tab": "ワールドデリカ 発注書"},
@@ -1405,7 +1345,6 @@ _PRODUCT_BASE_COLS: dict = {
     "tsukiji": 4,
     "national_azabu": 8,  # 品目…JAN + 備考 (dates start after)
     "fusui": 7,
-    "nanohana": 6,
     "greenworld": 7,
     "rosen": 5,
     "worlddelica": 5,
@@ -1745,7 +1684,7 @@ def _enrich_client_row(row: dict) -> dict:
         "wald": "専用OCR（ワルドデリカ）",
         "rosen": "専用OCR（ローゼン）",
         "joso": "専用OCR（常総）",
-        "chiba_gunma": "専用OCR（千葉_群馬）",
+        "chiba_gunma": "専用OCR（千葉_群馬 / 三徳）",
         "generic": "汎用（見出し/スキップ設定）",
     }.get(profile, profile)
     return out
