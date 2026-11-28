@@ -84,12 +84,6 @@ CLIENTS_SEED = [
         "name_en": "Fusui Project",
         "keywords": "風水プロジェクト,風水,fusui project,fusuiproject,fusui_project,fusui",
     },
-    {
-        "code": "chiba santoku",
-        "name_ja": "千葉_群馬週間発注書",
-        "name_en": "Chiba Santoku",
-        "keywords": "千葉_群馬週間発注書,千葉群馬,三徳,chiba santoku,chiba_gunma",
-    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -1087,32 +1081,6 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
-    # 千葉_群馬 / 三徳: 商品名|産地|規格|dates|総計.
-    chiba_rows = result.get("chiba_gunma_extracted_rows")
-    if isinstance(chiba_rows, list) and chiba_rows and _client_is_chiba_gunma(client_pub):
-        result["paddle_extracted_rows"] = chiba_rows
-        chiba_cols = list(chiba_rows[0].keys())
-        for tbl in result.get("tables") or []:
-            if isinstance(tbl, dict):
-                tbl["client_extracted_rows"] = chiba_rows
-                tbl["client_headers"] = chiba_cols
-                tbl["client_header_found_at"] = 0
-        custom_sheets = result.get("custom_sheets")
-        if isinstance(custom_sheets, list):
-            for sheet in custom_sheets:
-                if not isinstance(sheet, dict):
-                    continue
-                if "千葉_群馬" not in str(sheet.get("name") or ""):
-                    continue
-                rows = sheet.get("rows")
-                if isinstance(rows, list) and rows:
-                    sheet_cols = [str(c) for c in (rows[0] or [])]
-                    if sheet_cols:
-                        sheet["clientHeaders"] = sheet_cols
-                        sheet["clientHeadingId"] = client_pub["id"]
-                        sheet["hasHeader"] = True
-                        sheet["headerIdx"] = 0
-
     # なのはな: 注文No|商品名|規格容量|納入価格|date|C / P|総数
     if "nanohana_extracted_rows" in result and _client_is_nanohana(client_pub):
         nano_rows = result.get("nanohana_extracted_rows") or []
@@ -1166,12 +1134,6 @@ def _client_is_haibukiya(client: Optional[dict]) -> bool:
     """灰吹屋 layout — haibukiya + national (exact codes)."""
     from backend.client_ocr import client_ocr_profile
     return client_ocr_profile(client) == "haibukiya_layout"
-
-
-def _client_is_chiba_gunma(client: Optional[dict]) -> bool:
-    """千葉_群馬 / 三徳 layout."""
-    from backend.client_ocr import client_ocr_profile
-    return client_ocr_profile(client) == "chiba_gunma"
 
 
 def _client_is_nanohana(client: Optional[dict]) -> bool:
@@ -1948,31 +1910,6 @@ def _migrate():
                        ELSE keywords
                    END
              WHERE code = 'national'
-            """
-        )
-        # 千葉_群馬週間発注書: skip summary / logistics / FAX-note rows.
-        cur.execute(
-            """
-            UPDATE ocr_clients
-               SET skip_patterns = '休止,箱休止,千葉経由,箱数,ピノファーム,別途FAX'
-             WHERE code = 'chiba santoku'
-                OR name_ja LIKE '%千葉_群馬週間発注書%'
-                OR name_ja LIKE '%千葉・群馬週間発注書%'
-            """
-        )
-        # 千葉_群馬 (三徳): fixed columns + dynamic date columns extracted by chiba_gunma profile.
-        cur.execute(
-            """
-            UPDATE ocr_clients
-               SET header_row = 1,
-                   heading_columns = '商品名, 産地, 規格, (日付列), 総計'
-             WHERE code = 'chiba santoku'
-               AND (
-                    heading_columns IS NULL
-                    OR heading_columns = ''
-                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-                    OR heading_columns = '商品名, 産地, 規格, 総計'
-               )
             """
         )
         # ローゼン: printed columns. Dates stay on the OCR sheet for that week.

@@ -1684,7 +1684,6 @@ def _enrich_client_row(row: dict) -> dict:
         "wald": "専用OCR（ワルドデリカ）",
         "rosen": "専用OCR（ローゼン）",
         "joso": "専用OCR（常総）",
-        "chiba_gunma": "専用OCR（千葉_群馬 / 三徳）",
         "generic": "汎用（見出し/スキップ設定）",
     }.get(profile, profile)
     return out

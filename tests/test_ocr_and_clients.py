@@ -38,20 +38,6 @@ def test_client_detection_national():
     assert match["match_score"] >= 200
     print(f"test_client_detection_national: PASSED (score={match['match_score']})")
 
-def test_client_detection_chiba_santoku():
-    db.init_db()
-    doc = {
-        "tables": [{
-            "caption": "週間発注書",
-            "markdown": "| 区分 | 産地 | 品目 | 単位 | （月） | （火） | （水） | （木） | （金） | （土） |",
-            "data": [{"区分": "A", "品目": "トマト"}]
-        }]
-    }
-    match = db.detect_client_for_result(doc, filename="chiba_santoku_order.xlsx")
-    assert match is not None
-    assert match["code"] == "chiba santoku"
-    print(f"test_client_detection_chiba_santoku: PASSED (score={match['match_score']})")
-
 def test_client_detection_fusui_project():
     db.init_db()
     doc = {

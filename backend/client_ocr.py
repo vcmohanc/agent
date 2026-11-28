@@ -35,8 +35,6 @@ CLIENT_OCR_PROFILES: dict[str, str] = {
     "props_japan": "generic",
     "sanchoku": "generic",
     "fusui_project": "fusui",
-    "chiba santoku": "chiba_gunma",
-    "chiba_gunma":   "chiba_gunma",
     "nanohana": "nanohana",
 }
 
