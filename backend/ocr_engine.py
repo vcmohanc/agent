@@ -3011,9 +3011,12 @@ _CHIBA_GUNMA_SPEC_RE = re.compile(
 _CHIBA_GUNMA_QTY_RE = re.compile(r"^\d{1,5}$")
 # Drop suspended / logistics note rows (休止 also covers 箱休止).
 _CHIBA_GUNMA_SKIP_RE = re.compile(
-    r"休止|千葉経由|箱数|ピノファーム|別途\s*FAX|発注書を別途",
+    r"休止|千葉経由|箱数|ピノファーム|別途\s*FAX|発注書を別途|"
+    r"いつもお世話|よろしくお願い|宜しくお願い|の発注書です",
     re.IGNORECASE,
 )
+# Weekday-only column header: "月", "（火）", "(水)", etc.
+_CG_WEEKDAY_COL_RE = re.compile(r"^[（(]?([月火水木金土日])[）)]?$")
 
 
 def _chiba_gunma_should_skip_row(cells: list) -> bool:
@@ -3224,11 +3227,32 @@ def _extract_chiba_gunma_rows(lines: list) -> Optional[list]:
     return sheet_rows
 
 
+def _cg_header_as_date(h: str) -> str:
+    """
+    Returns a canonical date label if h is a valid date/weekday column header.
+    Accepts: M/D strings, weekday-only kanji (月/火/…), merged date strings.
+    """
+    s = str(h).strip()
+    dl = _hai_date_label(s)
+    if dl:
+        return dl
+    c = _hai_compact(s)
+    m = _CG_WEEKDAY_COL_RE.match(c)
+    if m:
+        return f"（{m.group(1)}）"
+    # Merged multi-date header like "10/26 10/27 10/28 …" (≥2 M/D dates inside)
+    dates = re.findall(r'\d{1,2}/\d{1,2}', c)
+    if len(dates) >= 2:
+        return f"{dates[0]}〜"
+    return ""
+
+
 def _chiba_gunma_from_docling(output: dict):
     """
     Third-pass fallback: reconstruct the sheet from Docling table data.
     Handles both dict-format rows (df.to_dict(orient='records')) and
     list-format rows, finding columns with ≥3 M/D date-like headers.
+    Weekday-only column names (月/火/…) and merged date strings also qualify.
     """
     tables = (output.get("tables")
               or (output.get("docling") or {}).get("tables")
@@ -3241,15 +3265,16 @@ def _chiba_gunma_from_docling(output: dict):
         if isinstance(data[0], dict):
             # Dict format: column names are dict keys, row values are dict values.
             col_names = list(data[0].keys())
-            date_col_idxs = [ci for ci, h in enumerate(col_names) if _hai_date_label(str(h))]
+            date_col_idxs = [ci for ci, h in enumerate(col_names) if _cg_header_as_date(str(h))]
             if len(date_col_idxs) < 3:
                 continue
             fixed_idxs = [ci for ci in range(len(col_names)) if ci not in date_col_idxs][:3]
             rest_idxs = [ci for ci in range(len(col_names))
                          if ci not in date_col_idxs and ci not in fixed_idxs]
             total_idx = rest_idxs[-1] if rest_idxs else None
-            date_labels = [str(col_names[ci]) for ci in date_col_idxs]
-            header = list(_CHIBA_GUNMA_LEFT_FIXED) + date_labels + ["総計"]
+            date_labels = [_cg_header_as_date(str(col_names[ci])) for ci in date_col_idxs]
+            n_fixed = len(fixed_idxs)
+            header = _CHIBA_GUNMA_LEFT_FIXED[:n_fixed] + date_labels + ["総計"]
             all_idxs = fixed_idxs + date_col_idxs + ([total_idx] if total_idx is not None else [])
             body = []
             for row in data:
@@ -3327,6 +3352,24 @@ def _attach_chiba_gunma_sheet(output: dict, client_data: Optional[dict]) -> None
     if not rows:
         rows = _chiba_gunma_from_docling(output)
         if not rows:
+            logger.debug("千葉_群馬 OCR: Docling table path returned None, trying PPStructure")
+    if not rows:
+        # 4th pass: PPStructure on the rasterized page image (better column detection)
+        image_path = str(output.get("_wald_image") or "")
+        if image_path:
+            ppstruct_tables = _paddle_tables_from_image(image_path)
+            if ppstruct_tables:
+                saved_tables = output.get("tables")
+                output["tables"] = ppstruct_tables
+                rows = _chiba_gunma_from_docling(output)
+                output["tables"] = saved_tables
+                if rows:
+                    logger.info("千葉_群馬 OCR: recovered via PPStructure (%d rows)", len(rows) - 1)
+                else:
+                    logger.warning("千葉_群馬 OCR: all four extraction paths returned None")
+            else:
+                logger.warning("千葉_群馬 OCR: all extraction paths returned None (no PPStructure tables)")
+        else:
             logger.warning("千葉_群馬 OCR: all three extraction paths returned None")
     if not rows:
         return
