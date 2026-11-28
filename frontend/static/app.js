@@ -6532,6 +6532,35 @@ function _buildClientExtractedSheet(sheets, client) {
     return null;
   }
 
+  // なのはな: drop 特価 and 入数 columns from display (Excel download keeps them).
+  if (_isNanohanaClient(client)) {
+    const nanaSheet = sheets.find(s => s && /なのはな.*OCR/i.test(String(s.name || '')));
+    const nanaRows = nanaSheet && Array.isArray(nanaSheet.rows) ? nanaSheet.rows : null;
+    const clientHdrs = Array.isArray(nanaSheet && nanaSheet.clientHeaders)
+      ? nanaSheet.clientHeaders.map(c => String(c ?? ''))
+      : [];
+    if (clientHdrs.length && nanaRows && nanaRows.length) {
+      const dropIdx = new Set(clientHdrs.map((h, i) => /特価|入数/.test(h) ? i : -1).filter(i => i >= 0));
+      const keep = clientHdrs.map((_, i) => i).filter(i => !dropIdx.has(i));
+      const hdr = keep.map(i => clientHdrs[i] ?? '');
+      const body = nanaRows
+        .map(r => keep.map(i => String((Array.isArray(r) ? r[i] : '') ?? '')))
+        .filter(r => r.some(v => v.trim()));
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
+    return null;
+  }
+
   // 千葉_群馬 (三徳): clone the backend OCR sheet (商品名|産地|規格|dates|総計).
   if (_isChibaGunmaWeeklyClient(client)) {
     const _cgHasDates = r => (r || []).filter(c => /^\d{1,2}[\/\.\-]\d{1,2}/.test(String(c ?? '').trim())).length >= 3;
@@ -6549,11 +6578,29 @@ function _buildClientExtractedSheet(sheets, client) {
         }
       }
       const hdr = (cgRows[hdrIdx] || []).map(c => String(c ?? ''));
+      // Normalize garbled non-date column labels (OCR misreads like "th", "#", "$+").
+      // Replace pre-date fixed columns with client's configured heading columns,
+      // and replace a trailing non-date/non-total column with "総計".
+      (function _normalizeHdr() {
+        const _cgDateRe = /^\d{1,2}[\/\.\-]\d{1,2}/;
+        const firstDatePos = hdr.findIndex(h => _cgDateRe.test(String(h).trim()));
+        if (firstDatePos > 0) {
+          const fixedCols = _parseClientHeadingCols(client);
+          for (let ci = 0; ci < firstDatePos && ci < fixedCols.length; ci++) {
+            hdr[ci] = fixedCols[ci];
+          }
+        }
+        const lastDatePos = hdr.reduce((last, h, i) => _cgDateRe.test(String(h).trim()) ? i : last, -1);
+        if (lastDatePos >= 0 && lastDatePos < hdr.length - 1 && !/総計|合計/.test(hdr[hdr.length - 1])) {
+          hdr[hdr.length - 1] = '総計';
+        }
+      })();
       const body = cgRows
         .filter((_, ri) => ri !== hdrIdx)
         .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
         .filter(r => r.some(v => String(v).trim()))
-        .filter(r => !_chibaGunmaShouldSkipRow(r));
+        .filter(r => !_chibaGunmaShouldSkipRow(r))
+        .filter(r => !_cgHasDates(r));
       if (body.length) {
         return {
           name: (client.name_ja || client.code || '') + ' 発注書',
@@ -6798,13 +6845,16 @@ function _buildNanohanaExtractedSheet(sheets) {
     const dual = Array.isArray(backend.clientHeaders) && backend.clientHeaders.length
       ? backend.clientHeaders.map(c => String(c || ''))
       : _nanohanaDualHeaders(upper, lower);
+    // Drop 特価 (col 1) and 入数 (col 5) for display
+    const bDrop = new Set([1, 5]);
+    const bKeep = upper.map((_, i) => i).filter(i => !bDrop.has(i));
     return {
       name: 'なのはな発注書',
-      rows: backend.rows.map(r => (r || []).map(c => String(c ?? ''))),
+      rows: backend.rows.map(r => bKeep.map(i => String((r || [])[i] ?? ''))),
       hasHeader: true,
       headerIdx: 1,
       customHeaders: [],
-      clientHeaders: dual,
+      clientHeaders: bKeep.map(i => dual[i] ?? ''),
       clientHeadingId: backend.clientHeadingId != null ? backend.clientHeadingId : null,
     };
   }
@@ -6834,11 +6884,9 @@ function _buildNanohanaExtractedSheet(sheets) {
     return -1;
   };
   const colOrderNo = findCol('注文No', '注文№', '注文No.');
-  const colToku = findCol('特価');
   const colName = findCol('商品名');
   const colSpec = findCol('規格容量', '規格・容量');
   const colPrice = findCol('納入価格', '仕入価格');
-  const colIrisu = findCol('入数');
   if (colOrderNo < 0 || colName < 0) return null;
 
   const pairs = [];
@@ -6870,14 +6918,14 @@ function _buildNanohanaExtractedSheet(sheets) {
     return false;
   });
 
-  const upper = ['注文No.', '特価', '商品名', '納品日', '', ''];
-  const lower = ['', '', '', '規格容量', '納入価格', '入数'];
+  const upper = ['注文No.', '商品名', '納品日', ''];
+  const lower = ['', '', '規格容量', '納入価格'];
   activePairs.forEach(p => {
     upper.push(p.dateLabel, '');
     lower.push('C／P', '総数');
   });
 
-  const outRows = [upper, lower];
+  const outRows = [lower];
   for (let ri = hdrIdx + 1; ri < rows.length; ri++) {
     const row = (rows[ri] || []).map(c => String(c || '').trim());
     const orderVal = (row[colOrderNo] || '').trim();
@@ -6886,11 +6934,9 @@ function _buildNanohanaExtractedSheet(sheets) {
     if (!name) continue;
     const outRow = [
       orderVal.replace(/\s+/g, ''),
-      colToku >= 0 ? (row[colToku] || '') : '',
       name,
       colSpec >= 0 ? (row[colSpec] || '') : '',
       _nanohanaNumStr(colPrice >= 0 ? (row[colPrice] || '') : ''),
-      _nanohanaNumStr(colIrisu >= 0 ? (row[colIrisu] || '') : ''),
     ];
     let anyQty = false;
     for (const p of activePairs) {
@@ -6903,13 +6949,13 @@ function _buildNanohanaExtractedSheet(sheets) {
     outRows.push(outRow);
   }
 
-  if (outRows.length <= 2) return null;
+  if (outRows.length <= 1) return null;
 
   return {
     name: 'なのはな発注書',
     rows: outRows,
     hasHeader: true,
-    headerIdx: 1,
+    headerIdx: 0,
     customHeaders: [],
     clientHeaders: _nanohanaDualHeaders(upper, lower),
     clientHeadingId: null,
@@ -7041,7 +7087,7 @@ async function openOrderPreview(jobId, filename) {
       const detectedClientId = clientSelectEl ? clientSelectEl.value : '';
       if (detectedClientId) {
         const detectedClient = _xlsAllClients.find(c => String(c.id) === String(detectedClientId));
-        if (detectedClient && (detectedClient.heading_columns || _isChibaGunmaWeeklyClient(detectedClient))) {
+        if (detectedClient && detectedClient.heading_columns && !_isChibaGunmaWeeklyClient(detectedClient)) {
           const extractedSheet = _buildClientExtractedSheet(_xlsSheets, detectedClient);
           if (extractedSheet) _xlsSheets.unshift(extractedSheet);
         }
@@ -8705,6 +8751,7 @@ function renderResults(res, opts = {}) {
         if (_isNanohanaClient(activeClient)) {
           const prefer = ['注文No', '商品名', '規格容量', '納入価格', 'date', 'C / P', '総数'];
           allKeys = prefer.filter(k => allKeys.includes(k)).concat(allKeys.filter(k => !prefer.includes(k)));
+          allKeys = allKeys.filter(k => k !== '特価' && k !== '入数');
         }
       } else {
         const fixed = _clientCols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
@@ -8914,6 +8961,18 @@ if (saveDbBtn) {
     if (!currentResult.client || Number(currentResult.client.id) !== Number(resolvedCid)) {
       const picked = (_xlsAllClients || []).find(c => String(c.id) === String(resolvedCid));
       if (picked) currentResult.client = { ...picked };
+    }
+    // なのはな: strip 特価 / 入数 from extracted rows before saving to DB
+    if (_isNanohanaClient(currentResult.client) && Array.isArray(currentResult.nanohana_extracted_rows)) {
+      currentResult = {
+        ...currentResult,
+        nanohana_extracted_rows: currentResult.nanohana_extracted_rows.map(row => {
+          const r = { ...row };
+          delete r['特価'];
+          delete r['入数'];
+          return r;
+        }),
+      };
     }
     const payload = {
       filename,
