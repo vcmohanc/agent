@@ -958,8 +958,8 @@ def _attach_nanohana_sheet(output: dict, client_data: Optional[dict] = None) -> 
         0,
         {
             "name": "なのはな OCR",
-            "rows": rows,
-            "headerIdx": 1,
+            "rows": rows[2:],
+            "headerIdx": -1,
             "hasHeader": True,
             "clientHeaders": dual,
             "clientHeadingId": (client_data or {}).get("id"),
@@ -3227,50 +3227,79 @@ def _extract_chiba_gunma_rows(lines: list) -> Optional[list]:
 def _chiba_gunma_from_docling(output: dict):
     """
     Third-pass fallback: reconstruct the sheet from Docling table data.
-    Scans each table's first few rows for a sub-header row that contains
-    ≥3 M/D date-like cells and promotes it to column headers.
+    Handles both dict-format rows (df.to_dict(orient='records')) and
+    list-format rows, finding columns with ≥3 M/D date-like headers.
     """
     tables = (output.get("tables")
               or (output.get("docling") or {}).get("tables")
               or [])
     for tbl in tables:
         data = tbl.get("data") or []
-        if len(data) < 3:
+        if not data:
             continue
-        # Find the first row (within the first 4) that has ≥3 date-looking cells.
-        date_row_idx = None
-        for ri in range(min(4, len(data))):
-            row_strs = [str(c or "").strip() for c in (data[ri] or [])]
-            if sum(1 for s in row_strs if _hai_date_label(s)) >= 3:
-                date_row_idx = ri
-                break
-        if date_row_idx is None:
-            continue
-        date_row = [str(c or "").strip() for c in (data[date_row_idx] or [])]
-        date_col_idxs = [ci for ci, s in enumerate(date_row) if _hai_date_label(s)]
-        n_cols = len(date_row)
-        # First 3 non-date columns → 商品名 / 産地 / 規格
-        fixed_idxs = [ci for ci in range(n_cols) if ci not in date_col_idxs][:3]
-        # Remaining non-date, non-fixed columns → 総計 is the last one
-        rest_idxs = [ci for ci in range(n_cols)
-                     if ci not in date_col_idxs and ci not in fixed_idxs]
-        total_idx = rest_idxs[-1] if rest_idxs else None
-        date_labels = [date_row[ci] for ci in date_col_idxs]
-        header = list(_CHIBA_GUNMA_LEFT_FIXED) + date_labels + ["総計"]
-        all_idxs = fixed_idxs + date_col_idxs + ([total_idx] if total_idx is not None else [])
-        body = []
-        for ri in range(date_row_idx + 1, len(data)):
-            row_strs = [str(c or "").strip() for c in (data[ri] or [])]
-            out_row = [row_strs[ci] if ci < len(row_strs) else "" for ci in all_idxs]
-            if not any(v for v in out_row):
+        # Detect whether Docling gave us list-of-dicts or list-of-lists.
+        if isinstance(data[0], dict):
+            # Dict format: column names are dict keys, row values are dict values.
+            col_names = list(data[0].keys())
+            date_col_idxs = [ci for ci, h in enumerate(col_names) if _hai_date_label(str(h))]
+            if len(date_col_idxs) < 3:
                 continue
-            if _chiba_gunma_should_skip_row(out_row):
+            fixed_idxs = [ci for ci in range(len(col_names)) if ci not in date_col_idxs][:3]
+            rest_idxs = [ci for ci in range(len(col_names))
+                         if ci not in date_col_idxs and ci not in fixed_idxs]
+            total_idx = rest_idxs[-1] if rest_idxs else None
+            date_labels = [str(col_names[ci]) for ci in date_col_idxs]
+            header = list(_CHIBA_GUNMA_LEFT_FIXED) + date_labels + ["総計"]
+            all_idxs = fixed_idxs + date_col_idxs + ([total_idx] if total_idx is not None else [])
+            body = []
+            for row in data:
+                row_vals = list(row.values())
+                out_row = [str(row_vals[ci] or "").strip() if ci < len(row_vals) else ""
+                           for ci in all_idxs]
+                if not any(v for v in out_row):
+                    continue
+                if _chiba_gunma_should_skip_row(out_row):
+                    continue
+                body.append(out_row)
+            if body:
+                logger.info("千葉_群馬 OCR: extracted %d rows from Docling table (dict format)",
+                            len(body))
+                return [header] + body
+        else:
+            # List format: scan first few rows for a date sub-header row.
+            if len(data) < 3:
                 continue
-            body.append(out_row)
-        if body:
-            logger.info("千葉_群馬 OCR: extracted %d rows from Docling table (date_row=%d)",
-                        len(body), date_row_idx)
-            return [header] + body
+            date_row_idx = None
+            for ri in range(min(4, len(data))):
+                row_strs = [str(c or "").strip() for c in (data[ri] or [])]
+                if sum(1 for s in row_strs if _hai_date_label(s)) >= 3:
+                    date_row_idx = ri
+                    break
+            if date_row_idx is None:
+                continue
+            date_row = [str(c or "").strip() for c in (data[date_row_idx] or [])]
+            date_col_idxs = [ci for ci, s in enumerate(date_row) if _hai_date_label(s)]
+            n_cols = len(date_row)
+            fixed_idxs = [ci for ci in range(n_cols) if ci not in date_col_idxs][:3]
+            rest_idxs = [ci for ci in range(n_cols)
+                         if ci not in date_col_idxs and ci not in fixed_idxs]
+            total_idx = rest_idxs[-1] if rest_idxs else None
+            date_labels = [date_row[ci] for ci in date_col_idxs]
+            header = list(_CHIBA_GUNMA_LEFT_FIXED) + date_labels + ["総計"]
+            all_idxs = fixed_idxs + date_col_idxs + ([total_idx] if total_idx is not None else [])
+            body = []
+            for ri in range(date_row_idx + 1, len(data)):
+                row_strs = [str(c or "").strip() for c in (data[ri] or [])]
+                out_row = [row_strs[ci] if ci < len(row_strs) else "" for ci in all_idxs]
+                if not any(v for v in out_row):
+                    continue
+                if _chiba_gunma_should_skip_row(out_row):
+                    continue
+                body.append(out_row)
+            if body:
+                logger.info("千葉_群馬 OCR: extracted %d rows from Docling table (date_row=%d)",
+                            len(body), date_row_idx)
+                return [header] + body
     return None
 
 

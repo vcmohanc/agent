@@ -2100,13 +2100,10 @@ async def export_job_result(
             ),
             None,
         )
-        if nano_sheet and isinstance(nano_sheet.get("rows"), list) and len(nano_sheet["rows"]) >= 3:
+        if nano_sheet and isinstance(nano_sheet.get("rows"), list) and len(nano_sheet["rows"]) >= 1:
             from backend.nanohana_excel import write_nanohana_workbook
-            upper = nano_sheet["rows"][0]
-            dates = nano_sheet.get("nanohana_dates") or [
-                str(upper[i]).strip() for i in range(6, len(upper), 2) if str(upper[i]).strip()
-            ]
-            body = [list(r) for r in nano_sheet["rows"][2:]]
+            dates = nano_sheet.get("nanohana_dates") or []
+            body = [list(r) for r in nano_sheet["rows"]]
             wb = write_nanohana_workbook(body, dates=dates or None)
         elif custom_sheets:
             for cs in custom_sheets:

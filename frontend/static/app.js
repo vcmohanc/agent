@@ -7091,6 +7091,26 @@ async function openOrderPreview(jobId, filename) {
           const extractedSheet = _buildClientExtractedSheet(_xlsSheets, detectedClient);
           if (extractedSheet) _xlsSheets.unshift(extractedSheet);
         }
+        // For 三徳 (Santoku): inject raw Docling tables as named tabs so Table 1 is always visible.
+        if (_isChibaGunmaWeeklyClient(detectedClient) && result && Array.isArray(result.tables)) {
+          result.tables.forEach((tbl, idx) => {
+            const tblName = tbl.caption ? String(tbl.caption).substring(0, 20) : ('Table ' + (idx + 1));
+            if (_xlsSheets.some(s => s && s.name === tblName)) return;
+            let rows = null;
+            if (Array.isArray(tbl.data) && tbl.data.length > 0) rows = _normaliseDataRows(tbl.data);
+            if (!rows && tbl.markdown) rows = _parseMdToRows(tbl.markdown);
+            if (!rows || rows.length === 0) return;
+            const detected = _detectHeaderRow(rows);
+            const ftIdx = _xlsSheets.findIndex(s => s && s.name === 'Full Text');
+            const insertAt = ftIdx >= 0 ? ftIdx : _xlsSheets.length;
+            _xlsSheets.splice(insertAt, 0, {
+              name: tblName, rows,
+              hasHeader: detected >= 0,
+              headerIdx: detected >= 0 ? detected : 0,
+              customHeaders: [], clientHeaders: [], clientHeadingId: null,
+            });
+          });
+        }
       }
     }
   }
@@ -7489,6 +7509,15 @@ async function openOrderPreview(jobId, filename) {
   if (_xlsSheets.length > 0) {
     const _orderIdx = _xlsSheets.findIndex(s => s && /発注書|発注リスト/.test(String(s.name || '')));
     _xlsActiveSheet = _orderIdx >= 0 ? _orderIdx : 0;
+    // For 三徳 (Santoku): default to Table 1 instead of extracted sheet.
+    {
+      const _cgClientId = clientSelectEl ? clientSelectEl.value : '';
+      const _cgClient = _cgClientId ? (_xlsAllClients || []).find(c => String(c.id) === String(_cgClientId)) : null;
+      if (_isChibaGunmaWeeklyClient(_cgClient)) {
+        const _tableIdx = _xlsSheets.findIndex(s => s && /^Table\s*1$/i.test(String(s.name || '')));
+        if (_tableIdx >= 0) _xlsActiveSheet = _tableIdx;
+      }
+    }
     document.getElementById('xlsDocWrap').classList.add('hidden');
     document.getElementById('xlsGridWrap').classList.remove('hidden');
     const _fbar = document.querySelector('.xls-formulabar');
