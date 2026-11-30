@@ -9089,26 +9089,15 @@ function renderResults(res, opts = {}) {
   }
 
   if (!preserveTab) {
-    if (_clientOcrActivate) {
-      // Activate 取引先 OCR tab
-      document.querySelectorAll(".tab").forEach(t => { t.classList.remove("active"); t.setAttribute("aria-selected", "false"); });
-      document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
-      _clientOcrTabBtn.classList.add("active");
-      _clientOcrTabBtn.setAttribute("aria-selected", "true");
-      _clientOcrPanel.classList.remove("hidden");
-    } else {
-      // Default to Tables tab when tables exist, otherwise Fused
-      const hasTablesData = Array.isArray(res.tables) && res.tables.length > 0;
-      const defaultTab = hasTablesData ? "tables" : "fused";
-      document.querySelectorAll(".tab").forEach(t => {
-        const isDefault = t.dataset.tab === defaultTab;
-        t.classList.toggle("active", isDefault);
-        t.setAttribute("aria-selected", String(isDefault));
-      });
-      document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
-      const defaultPanel = document.getElementById("tab-" + defaultTab);
-      if (defaultPanel) defaultPanel.classList.remove("hidden");
-    }
+    // Always default to Tables tab after OCR completes.
+    document.querySelectorAll(".tab").forEach(t => {
+      const isDefault = t.dataset.tab === "tables";
+      t.classList.toggle("active", isDefault);
+      t.setAttribute("aria-selected", String(isDefault));
+    });
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    const defaultPanel = document.getElementById("tab-tables");
+    if (defaultPanel) defaultPanel.classList.remove("hidden");
   }
   if (res.job_id) currentJobId = res.job_id;
   const saveBtn = document.getElementById("saveDbBtn");
