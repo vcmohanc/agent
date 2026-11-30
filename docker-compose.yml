@@ -1,10 +1,11 @@
 # =============================================================================
 # docker-compose.yml — OCR Web App + MySQL (MariaDB)
 # Usage:
-#   docker compose up -d          # start all services
-#   docker compose down           # stop (keeps volumes)
-#   docker compose down -v        # stop + wipe DB volume
-#   docker compose logs -f app    # tail app logs
+#   cp .env.example .env   # set strong MYSQL_* / ADMIN_PASSWORD values
+#   make up                # local DX (publishes DB on 127.0.0.1:3307)
+#   make up-prod           # production-shaped (no DB host port publish)
+#   docker compose down    # stop (keeps volumes)
+#   docker compose down -v # stop + wipe DB volume
 # =============================================================================
 
 services:
@@ -25,14 +26,20 @@ services:
       MYSQL_HOST:     db
       MYSQL_PORT:     "3306"
       MYSQL_USER:     ocruser
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-ocrpassword}
+      # Required via .env — no weak compose defaults (see .env.example)
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env — see .env.example}
       MYSQL_DATABASE: ocrdatabasedb
       # Security & API Authentication
       OCR_API_KEY:     ${OCR_API_KEY:-}
       REQUIRE_AUTH:    ${REQUIRE_AUTH:-false}
       CORS_ORIGINS:    ${CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
-      ENVIRONMENT:     ${ENVIRONMENT:-production}
+      # Default development for local DX; set ENVIRONMENT=production for prod
+      ENVIRONMENT:     ${ENVIRONMENT:-development}
+      ADMIN_USERNAME:  ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD:  ${ADMIN_PASSWORD:-}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-43200}
+      BIND_HOST:       ${BIND_HOST:-0.0.0.0}
     volumes:
       # Persist uploaded files and OCR results across container restarts
       - uploads_data:/app/uploads
@@ -58,17 +65,16 @@ services:
     container_name: ocr-db
     restart: unless-stopped
     environment:
-      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env — see .env.example}
       MARIADB_DATABASE:      ocrdatabasedb
       MARIADB_USER:          ocruser
-      MARIADB_PASSWORD:      ${MYSQL_PASSWORD:-ocrpassword}
+      MARIADB_PASSWORD:      ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env — see .env.example}
     volumes:
       - db_data:/var/lib/mysql
       # Init SQL executed only on first startup (empty volume)
       - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
-    ports:
-      # Expose only to localhost for direct DB access (optional — remove in prod)
-      - "127.0.0.1:3307:3306"
+    # No host port publish here — MariaDB stays on the internal compose network.
+    # Local DX: `make up` merges docker-compose.dev.yml (127.0.0.1:3307).
     networks:
       - ocr-net
     healthcheck:
