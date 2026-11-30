@@ -90,6 +90,12 @@ CLIENTS_SEED = [
         "name_en": "Fusui Project",
         "keywords": "風水プロジェクト,風水,fusui project,fusuiproject,fusui_project,fusui",
     },
+    {
+        "code": "nanohana",
+        "name_ja": "なのはな生活協同組合",
+        "name_en": "Nanohana Coop",
+        "keywords": "なのはな,菜の花,nanohana,なのはな生活協同組合",
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -1174,7 +1180,7 @@ def apply_client_ocr_formatting(
     # なのはな: 注文No|商品名|規格容量|納入価格|date|C / P|総数
     if "nanohana_extracted_rows" in result and _client_is_nanohana(client_pub):
         nano_rows = result.get("nanohana_extracted_rows") or []
-        if isinstance(nano_rows, list):
+        if isinstance(nano_rows, list) and nano_rows:
             result["paddle_extracted_rows"] = nano_rows
             nano_cols = list(nano_rows[0].keys()) if nano_rows else [
                 "注文No", "商品名", "規格容量", "納入価格", "date", "C / P", "総数"
@@ -1192,14 +1198,14 @@ def apply_client_ocr_formatting(
                     name = str(sheet.get("name") or "")
                     if "なのはな" not in name:
                         continue
-                    rows = sheet.get("rows")
-                    if isinstance(rows, list) and rows:
-                        sheet_cols = [str(c) for c in (rows[0] or [])]
-                        if sheet_cols:
-                            sheet["clientHeaders"] = sheet_cols
-                            sheet["clientHeadingId"] = client_pub["id"]
-                            sheet["hasHeader"] = True
-                            sheet["headerIdx"] = 0
+                    if nano_cols:
+                        # Use column names from nano_rows keys, not sheet rows[0].
+                        # _attach_nanohana_sheet strips the two header rows, so
+                        # rows[0] inside custom_sheets is already a data row.
+                        sheet["clientHeaders"] = list(nano_cols)
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
 
     return result
 
@@ -1227,15 +1233,9 @@ def _client_is_haibukiya(client: Optional[dict]) -> bool:
 
 
 def _client_is_nanohana(client: Optional[dict]) -> bool:
-    """なのはな layout."""
+    """なのはな layout — exact profile match only."""
     from backend.client_ocr import client_ocr_profile
-    if client_ocr_profile(client) == "nanohana":
-        return True
-    if not isinstance(client, dict):
-        return False
-    code = str(client.get("code") or "").lower().strip()
-    name = str(client.get("name_ja") or "")
-    return code == "nanohana" or "なのはな" in name
+    return client_ocr_profile(client) == "nanohana"
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
@@ -1962,7 +1962,22 @@ def _migrate():
                AND (keywords IS NULL OR keywords NOT LIKE '%風水%')
             """
         )
-        # Remove retired ワルドデリカ master — jobs/products FK SET NULL.
+        # Remap historical jobs/products to the new worlddelica record before deleting the
+        # old wald_delica row, so FK ON DELETE SET NULL does not null client_id on old data.
+        cur.execute(
+            """
+            UPDATE ocr_jobs
+               SET client_id = (SELECT id FROM ocr_clients WHERE code = 'worlddelica' LIMIT 1)
+             WHERE client_id = (SELECT id FROM ocr_clients WHERE code = 'wald_delica' LIMIT 1)
+            """
+        )
+        cur.execute(
+            """
+            UPDATE ocr_products
+               SET client_id = (SELECT id FROM ocr_clients WHERE code = 'worlddelica' LIMIT 1)
+             WHERE client_id = (SELECT id FROM ocr_clients WHERE code = 'wald_delica' LIMIT 1)
+            """
+        )
         cur.execute("DELETE FROM ocr_clients WHERE code = 'wald_delica'")
         cur.execute(
             """
@@ -2011,8 +2026,7 @@ def _migrate():
             """
             UPDATE ocr_clients
                SET header_row = 1,
-                   heading_columns = '商品コード, 商品名, 入り数, 原価, 総数',
-                   skip_patterns = NULL
+                   heading_columns = '商品コード, 商品名, 入り数, 原価, 総数'
              WHERE code = 'rosen'
                AND (
                     heading_columns IS NULL
@@ -2497,7 +2511,13 @@ def _seed_default_admin(cur) -> None:
         row = cur.fetchone()
         if row and row[0] == 0:
             admin_user = os.getenv("ADMIN_USERNAME", "admin").strip() or "admin"
-            admin_pass = os.getenv("ADMIN_PASSWORD", "Narita@2026!").strip() or "Narita@2026!"
+            admin_pass = os.getenv("ADMIN_PASSWORD", "").strip()
+            if not admin_pass:
+                logger.warning(
+                    "ADMIN_PASSWORD env var is not set — seeding admin with the insecure "
+                    "default credential. Set ADMIN_PASSWORD before deploying to production."
+                )
+                admin_pass = "Narita@2026!"
             pw_hash = hash_password(admin_pass)
             cur.execute(
                 """

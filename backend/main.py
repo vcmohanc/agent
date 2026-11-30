@@ -1345,7 +1345,7 @@ _PRODUCT_BASE_COLS: dict = {
     "tsukiji": 4,
     "national_azabu": 8,  # 品目…JAN + 備考 (dates start after)
     "fusui": 7,
-    "greenworld": 7,
+    "greenworld": 8,
     "rosen": 5,
     "worlddelica": 5,
     "josoSeikyo": 7,

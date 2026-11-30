@@ -75,9 +75,13 @@ def _get_paddle(lang: str = "japan"):
                 use_angle_cls=True,
             )
             logger.info("PaddleOCR engine ready (lang=%s)", lang)
-        except (Exception, SystemExit) as exc:
+        except (ImportError, FileNotFoundError, OSError, SystemExit) as exc:
             _paddle_ocr_failed = True
-            logger.error("PaddleOCR load failed: %s", exc)
+            logger.error("PaddleOCR load failed (permanent): %s", exc)
+        except Exception as exc:
+            # Transient failure (MemoryError, file-lock race, etc.) — log but
+            # do not set the permanent flag so the next request can retry.
+            logger.error("PaddleOCR load failed (transient, will retry): %s", exc)
     return _paddle_ocr
 
 
@@ -1351,7 +1355,7 @@ def _should_extract_greenwald(client_data: Optional[dict], text: str) -> bool:
     tl = t.lower()
     if any(k in t for k in ("グリーンワルド", "グリーンワールド")) or "g-world" in tl or "greenwald" in tl:
         return True
-    return "ケース数" in t and ("価格" in t) and ("商品名" in t) and ("入数" in t)
+    return "ケース数" in t and ("価格（CS）" in t) and ("商品名" in t) and ("入数" in t)
 
 
 def _greenwald_compact(text: str) -> str:
@@ -1770,7 +1774,7 @@ def _san_is_product_row(name: str, origin: str, spec: str, qtys: list) -> bool:
         return True
     if name and origin and _SAN_ORIGIN_HINT_RE.search(origin) and not re.fullmatch(r"\d+", name):
         return True
-    if name and any(re.fullmatch(r"\d+", str(q or "")) and str(q) != "0" for q in (qtys or [])):
+    if name and any(re.fullmatch(r"\d+", ("" if q is None or q == "" else str(q))) and str(q) != "0" for q in (qtys or [])):
         return True
     return False
 
@@ -1931,7 +1935,7 @@ def _san_is_junk_cell(text: str) -> bool:
 def _san_rejoin_spec_fragments(name: str, origin: str, spec: str, qtys: list) -> tuple:
     """Fix '1 50' | 'g' split specs that leaked into the first date column."""
     name, origin, spec = str(name or "").strip(), str(origin or "").strip(), str(spec or "").strip()
-    qtys = [str(q or "").strip() for q in (qtys or [])]
+    qtys = [("" if q is None or q == "" else str(q)).strip() for q in (qtys or [])]
     if qtys and re.fullmatch(r"[gGｇＧ]", qtys[0] or "") and re.search(r"\d", spec):
         spec = re.sub(r"\s+", "", spec) + qtys[0]
         qtys[0] = "0"
@@ -3067,6 +3071,8 @@ def _extract_joso_columns(output: dict) -> Optional[dict]:
             if kw in text_low and ci not in col_x:
                 col_x[ci] = item["x"]
                 break
+    if len(col_x) < 4:
+        return None
 
     sheet_rows = [_JOSO_TARGET_HEADERS]
     for row in rows[header_idx + 1:]:
