@@ -733,6 +733,8 @@ TODAY_WORLDDELICA_JSON = RESULT_DIR / "today_order_worlddelica.json"
 TODAY_WORLDDELICA_XLSX = FRONTEND_DIR / "static" / "worlddelica_order.xlsx"
 TODAY_JOSO_JSON = RESULT_DIR / "today_order_joso.json"
 TODAY_JOSO_XLSX = FRONTEND_DIR / "static" / "joso_order.xlsx"
+TODAY_NANOHANA_JSON = RESULT_DIR / "today_order_nanohana.json"
+TODAY_NANOHANA_XLSX = FRONTEND_DIR / "static" / "nanohana_order.xlsx"
 _TODAY_ORDER_COLS = 8
 _TODAY_HAIBUKIYA_COLS = 20
 _TODAY_PROPS_COLS = 10
@@ -743,6 +745,7 @@ _TODAY_GREENWORLD_COLS = 8
 _TODAY_ROSEN_COLS = 13
 _TODAY_WORLDDELICA_COLS = 5
 _TODAY_JOSO_COLS = 8
+_TODAY_NANOHANA_COLS = 16  # 注文No|特価|商品名|規格容量|納入価格|入数 + (C/P|総数)×5 dates
 _TODAY_VALID_UNITS = (
     "cs", "p", "kg", "g", "束", "袋", "箱", "本", "個",
     "玉", "パック", "ケース", "枚", "セット", "ネット", "把", "丁", "尾", "杯",
@@ -769,6 +772,8 @@ def _get_today_format_cfg(fmt: str) -> tuple[str, int, Path, Path]:
         return "worlddelica", _TODAY_WORLDDELICA_COLS, TODAY_WORLDDELICA_JSON, TODAY_WORLDDELICA_XLSX
     if key in ("josoSeikyo", "常総生協", "joso"):
         return "josoSeikyo", _TODAY_JOSO_COLS, TODAY_JOSO_JSON, TODAY_JOSO_XLSX
+    if key in ("nanohana", "なのはな", "なのはな生協", "なのはな生活協同組合"):
+        return "nanohana", _TODAY_NANOHANA_COLS, TODAY_NANOHANA_JSON, TODAY_NANOHANA_XLSX
     if key == "chiba":
         return "chiba", _TODAY_ORDER_COLS, TODAY_ORDER_JSON, TODAY_ORDER_XLSX
     raise HTTPException(status_code=400, detail=f"Unsupported today-order format '{fmt}'")
@@ -1320,6 +1325,7 @@ _DEFAULT_FORMAT_LIST: list[dict] = [
     {"key": "rosen",          "label": "株式会社相鉄ローゼン",              "tab": "ローゼン 発注リスト"},
     {"key": "worlddelica",    "label": "株式会社ワールドデリカ",            "tab": "ワールドデリカ 発注書"},
     {"key": "josoSeikyo",     "label": "常総生協",                          "tab": "常総生協"},
+    {"key": "nanohana",       "label": "なのはな生活協同組合",             "tab": "なのはな生協 発注書"},
 ]
 _FORMATS_CFG_PATH: Path = RESULT_DIR / "formats_config.json"
 
@@ -1349,6 +1355,7 @@ _PRODUCT_BASE_COLS: dict = {
     "rosen": 5,
     "worlddelica": 5,
     "josoSeikyo": 7,
+    "nanohana": 6,  # 注文No|特価|商品名|規格容量|納入価格|入数 (before date bands)
 }
 
 

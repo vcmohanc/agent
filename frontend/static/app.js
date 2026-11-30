@@ -74,6 +74,7 @@ function _clientOcrProfileLabel(clientOrCode) {
     santoku: '専用OCR（三徳）',
     rosen: '専用OCR（ローゼン）',
     joso: '専用OCR（常総）',
+    chiba_gunma: '専用OCR（千葉_群馬）',
     fusui: '専用OCR（風水プロジェクト）',
     nanohana: '専用OCR（なのはな）',
     generic: '汎用（見出し/スキップ設定）',
@@ -293,6 +294,18 @@ const TODAY_ORDER_FORMATS = {
     csvName: '常総生協_発注明細書.csv',
     defaultDate: '2026-10-29',
     titleMatch: '常総',
+  },
+  nanohana: {
+    cols: 16,
+    dayStartCol: null,
+    dayStep: 1,
+    storageKey: 'ocr_today_order_sheet_v1_nanohana',
+    legacyStorageKey: null,
+    xlsxFile: 'nanohana_order.xlsx',
+    downloadName: '発注書_なのはな生活協同組合.xlsx',
+    csvName: 'なのはな生協_発注書.csv',
+    defaultDate: '2026-11-04',
+    titleMatch: 'なのはな',
   },
 
 };
@@ -5971,18 +5984,24 @@ function _renderXlsGrid(sheet) {
     if (/^変更$/.test(String(h || '').trim())) continue;
     if (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) _dateColIndices.push(_ci);
   }
-  // 灰吹屋 / ナショナル: hide rows with no qty in any date column.
-  const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || ''));
+  const _xlsClient = (typeof _getXlsSelectedClient === 'function') ? _getXlsSelectedClient() : null;
+  const _isChibaGunmaSheet = _isChibaGunmaWeeklyClient(_xlsClient)
+    || /千葉[_・]?群馬|週間発注書/.test(String(sheet.name || ''));
+  // 灰吹屋 / ナショナル / 千葉_群馬週間発注書: hide rows with no qty in any date column.
+  const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || '')) || _isChibaGunmaSheet;
   const _shouldHideRow = (rowCells) => {
+    // 千葉_群馬: 箱休止 / 千葉経由 / 箱数 / ピノファーム FAX note → drop the whole row.
+    if (_isChibaGunmaSheet && _chibaGunmaShouldSkipRow(rowCells)) return true;
     if (_dateColIndices.length < 2) return false;
     const name0 = String(rowCells[0] ?? '').trim();
     // Skip section banners (葉物類 / 根菜類 / …) — no product / date data.
-    if (_isQtyFilterSheet && name0 && (
+    if (_isQtyFilterSheet && !_isChibaGunmaSheet && name0 && (
       name0.endsWith('類') || name0.includes('イタリア') || name0.includes('レストラン')
       || name0.includes('ご確認') || name0.includes('サンプル') || name0.includes('今後の予定')
     )) return true;
     const datesBlank = _dateColIndices.every(ci => {
       const v = String(rowCells[ci] ?? '').trim();
+      if (_isChibaGunmaSheet) return _chibaGunmaDateValueBlank(v);
       return v === '' || v === '0' || v === '-' || v === '変更';
     });
     // Qty-filter sheets: skip any row whose date columns are all empty.
@@ -5999,7 +6018,7 @@ function _renderXlsGrid(sheet) {
   // data row — always show something rather than a blank grid.
   const _nonHdrRows = rows.filter((_, ri) => !(hasHeader && ri === headerIdx));
   const _applyRowFilter = _isQtyFilterSheet
-    ? (_dateColIndices.length >= 2 && _nonHdrRows.some(r => !_shouldHideRow(r)))
+    ? ((_dateColIndices.length >= 2 || _isChibaGunmaSheet) && _nonHdrRows.some(r => !_shouldHideRow(r)))
     : (_nonHdrRows.length > 0 && _nonHdrRows.some(r => !_shouldHideRow(r)));
 
   let visibleRowNum = 0;
@@ -6450,6 +6469,38 @@ function _isRosenClient(client) {
   return _clientOcrProfile(client) === 'rosen';
 }
 
+function _normSkipCellText(s) {
+  return String(s || '').replace(/[　\s]+/g, '').toLowerCase();
+}
+
+const _CHIBA_GUNMA_SKIP_TOKENS = [
+  '休止', '箱休止', '千葉経由', '箱数', 'ピノファーム', 'ピノファ-ム', 'ピノファ',
+  '別途fax', '別途ｆａｘ', '発注書を別途',
+];
+
+function _chibaGunmaShouldSkipRow(rowCells) {
+  const cells = (rowCells || []).map(c => _normSkipCellText(c)).filter(Boolean);
+  if (!cells.length) return false;
+  return cells.some(cell =>
+    _CHIBA_GUNMA_SKIP_TOKENS.some(tok => cell.includes(_normSkipCellText(tok)))
+  );
+}
+
+function _chibaGunmaDateValueBlank(v) {
+  const raw = String(v ?? '').trim();
+  if (!raw || raw === '0' || raw === '-' || raw === '変更') return true;
+  const n = _normSkipCellText(raw);
+  return n === '箱休止' || n === '休止' || n === '千葉経由' || n.includes('箱数');
+}
+
+function _isChibaGunmaWeeklyClient(client) {
+  if (!client) return false;
+  if (_clientOcrProfile(client) === 'chiba_gunma') return true;
+  const blob = `${client.code || ''} ${client.name_ja || ''} ${client.name_en || ''}`;
+  if (/^santoku$/i.test(String(client.code || '').trim())) return false;
+  return /千葉[_・\s]?群馬|chiba\s*santoku|chiba[_.\s-]?gunma/i.test(blob);
+}
+
 /**
  * Dedupe Haibukiya date columns.
  * - Same calendar date (or same weekday when M/D missing) + 変更 flag → keep first L→R.
@@ -6639,7 +6690,7 @@ function _alignRowsToWaldColumns(headers, bodyRows) {
 function _buildClientExtractedSheet(sheets, client) {
   if (!client) return null;
   const cols = _parseClientHeadingCols(client);
-  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isRosenClient(client) && !_isGreenwaldClient(client) && !_isSantokuClient(client)) return null;
+  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isRosenClient(client) && !_isGreenwaldClient(client) && !_isSantokuClient(client) && !_isChibaGunmaWeeklyClient(client)) return null;
 
   const mainSheet = sheets.find(s => s.name !== 'Full Text') || sheets[0];
   if (!mainSheet || !mainSheet.rows || mainSheet.rows.length < 2) return null;
@@ -6862,6 +6913,56 @@ function _buildClientExtractedSheet(sheets, client) {
     return null;
   }
 
+  // 千葉_群馬 (三徳): clone the backend OCR sheet (商品名|産地|規格|dates|総計).
+  if (_isChibaGunmaWeeklyClient(client)) {
+    const _cgHasDates = r => (r || []).filter(c => /^\d{1,2}[\/\.\-]\d{1,2}/.test(String(c ?? '').trim())).length >= 3;
+    let cgSheet = sheets.find(s => s && /千葉[_・]?群馬.*OCR/i.test(String(s.name || '')));
+    if (!cgSheet) {
+      cgSheet = sheets.find(s => s && s.name !== 'Full Text' && Array.isArray(s.rows)
+        && s.rows.slice(0, 5).some(_cgHasDates));
+    }
+    const cgRows = cgSheet && Array.isArray(cgSheet.rows) ? cgSheet.rows : null;
+    if (cgRows && cgRows.length > 1) {
+      let hdrIdx = (cgSheet.hasHeader && cgSheet.headerIdx >= 0) ? cgSheet.headerIdx : 0;
+      if (!(/千葉[_・]?群馬.*OCR/i.test(String(cgSheet.name || '')))) {
+        for (let ri = 0; ri < Math.min(5, cgRows.length); ri++) {
+          if (_cgHasDates(cgRows[ri])) { hdrIdx = ri; break; }
+        }
+      }
+      const hdr = (cgRows[hdrIdx] || []).map(c => String(c ?? ''));
+      (function _normalizeHdr() {
+        const _cgDateRe = /^\d{1,2}[\/\.\-]\d{1,2}/;
+        const firstDatePos = hdr.findIndex(h => _cgDateRe.test(String(h).trim()));
+        if (firstDatePos > 0) {
+          const fixedCols = _parseClientHeadingCols(client);
+          for (let ci = 0; ci < firstDatePos && ci < fixedCols.length; ci++) hdr[ci] = fixedCols[ci];
+        }
+        const lastDatePos = hdr.reduce((last, h, i) => _cgDateRe.test(String(h).trim()) ? i : last, -1);
+        if (lastDatePos >= 0 && lastDatePos < hdr.length - 1 && !/総計|合計/.test(hdr[hdr.length - 1])) {
+          hdr[hdr.length - 1] = '総計';
+        }
+      })();
+      const body = cgRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
+        .filter(r => r.some(v => String(v).trim()))
+        .filter(r => !_chibaGunmaShouldSkipRow(r))
+        .filter(r => !_cgHasDates(r));
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
+    // If no custom OCR sheet available, fall through to generic alignment below.
+  }
+
   const rows = mainSheet.rows;
   const headerRowHint = Math.max(0, (parseInt(client.header_row, 10) || 1) - 1);
 
@@ -7010,6 +7111,19 @@ function _buildClientExtractedSheet(sheets, client) {
       if (!name && !qty && !note) continue;
     } else if (shouldSkipRow(outRow)) {
       continue;
+    }
+
+    // 千葉_群馬週間発注書: drop 箱休止 / 千葉経由 / 箱数 / ピノファーム note
+    // and rows with no Mon–Sat qty.
+    if (_isChibaGunmaWeeklyClient(client)) {
+      if (_chibaGunmaShouldSkipRow(outRow)) continue;
+      const dateIdxs = outHeader
+        .map((h, i) => (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) ? i : -1)
+        .filter(i => i >= 0);
+      if (dateIdxs.length >= 2) {
+        const datesBlank = dateIdxs.every(ci => _chibaGunmaDateValueBlank(outRow[ci]));
+        if (datesBlank) continue;
+      }
     }
 
     outRows.push(outRow);
