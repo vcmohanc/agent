@@ -4806,6 +4806,19 @@ function _applyClientHeadingToSheet(sheet, client) {
       const iso = _detectSheetInitialIsoDate({ ...sheet, clientHeaders: sheet.clientHeaders, headingBaseDate: null });
       if (iso) sheet.headingBaseDate = iso;
     }
+  } else if (_isSantokuClient(client)) {
+    const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
+    const rowHdr = Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx].map(c => String(c || '')) : [];
+    const body = (sheet.rows || [])
+      .filter((_, ri) => ri !== hIdx)
+      .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
+    const baseIso = sheet.headingBaseDate || _detectSheetInitialIsoDate(sheet) || '';
+    const norm = _normalizeSantokuOrderRows(rowHdr, body, baseIso);
+    sheet.rows = [norm.header, ...norm.body];
+    sheet.hasHeader = true;
+    sheet.headerIdx = 0;
+    sheet.clientHeaders = norm.header.slice();
+    if (baseIso) sheet.headingBaseDate = baseIso;
   } else {
     sheet.clientHeaders = cols.map(c => _formatHeadingWithDate(c, sheet));
   }
@@ -6442,14 +6455,276 @@ function _isGreenwaldClient(client) {
   return _clientOcrProfile(client) === 'greenwald';
 }
 
+/** 三徳 only — code=santoku, or name 三徳 (not 千葉_群馬). */
 function _isSantokuClient(client) {
   if (!client) return false;
   if (_clientOcrProfile(client) === 'santoku') return true;
   const code = String(client.code || '').trim().toLowerCase();
   if (code === 'santoku') return true;
-  // Never treat 千葉_群馬 / chiba santoku as 三徳 dedicated OCR.
-  if (/chiba|群馬|gunma/.test(`${code} ${client.name_ja || ''}`)) return false;
+  if (/chiba|群馬|gunma/i.test(`${code} ${client.name_ja || ''}`)) return false;
+  return /三徳/.test(String(client.name_ja || '')) || /三徳/.test(String(client.name_en || ''));
+}
+
+/** Printed 三徳 layout: 商品名|産地|規格|MM/DD…(OCR week)|総計 — e.g. 09/28|09/29|10/01|10/02 */
+const _SAN_FIXED_HEADERS = ['商品名', '産地', '規格'];
+const _SAN_NOISE_RE = /いつもお世話|宜しくお願い|よろしくお願い|㈱\s*三徳|株式会社三徳|\(株\)\s*三徳|御中|中小原|発注書です|の発注書/;
+
+function _sanParseDateLabels(text) {
+  const out = [];
+  const s = String(text || '');
+  const re = /(\d{1,2})\s*[\/／月]\s*(\d{1,2})/g;
+  let m;
+  while ((m = re.exec(s))) {
+    const mo = parseInt(m[1], 10);
+    const d = parseInt(m[2], 10);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      out.push(`${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`);
+    }
+  }
+  // OCR glitch "111/14" — recover via digit+MM/DD when plain match missed.
+  if (!out.length) {
+    const re2 = /\d(\d{1,2})\s*[\/／月]\s*(\d{1,2})/g;
+    while ((m = re2.exec(s))) {
+      const mo = parseInt(m[1], 10);
+      const d = parseInt(m[2], 10);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        out.push(`${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`);
+      }
+    }
+  }
+  return out;
+}
+
+/** Unique MM/DD from OCR week — no weekday names, no forced 7-day pad. */
+function _sanUniqueWeekDates(dates, baseIso = '') {
+  const cleaned = [];
+  const seen = new Set();
+  (dates || []).forEach(d => {
+    _sanParseDateLabels(d).forEach(lab => {
+      if (!seen.has(lab)) { seen.add(lab); cleaned.push(lab); }
+    });
+    const s = String(d || '').trim();
+    if (/^\d{1,2}\/\d{1,2}$/.test(s)) {
+      const [mo, da] = s.split('/');
+      const lab = `${String(parseInt(mo, 10)).padStart(2, '0')}/${String(parseInt(da, 10)).padStart(2, '0')}`;
+      if (!seen.has(lab)) { seen.add(lab); cleaned.push(lab); }
+    }
+  });
+  if (!cleaned.length && baseIso) {
+    const im = String(baseIso).match(/^(20\d{2})-(\d{1,2})-(\d{1,2})$/);
+    if (im) {
+      cleaned.push(`${String(parseInt(im[2], 10)).padStart(2, '0')}/${String(parseInt(im[3], 10)).padStart(2, '0')}`);
+    }
+  }
+  return cleaned;
+}
+
+function _sanIsNoiseRow(cells) {
+  const parts = (cells || []).map(c => String(c || '').trim());
+  const blob = parts.join('').replace(/[　\s]/g, '');
+  if (!blob) return true;
+  if (_SAN_NOISE_RE.test(blob)) return true;
+  if (/お願い|お世話|致します|いたします/.test(blob)) return true;
+  // Date-range / meta lines that landed in 商品名 (e.g. 11/9〜ベジコープ 2026/11/09).
+  const name = parts[0] || '';
+  if (/\d{1,2}\s*[\/／]\s*\d{1,2}\s*[〜～~]/.test(name)) return true;
+  if (/^20\d{2}[\/\-年]/.test(name) || /20\d{2}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(name)) return true;
+  // Origin cell is a calendar date only.
+  const origin = parts[1] || '';
+  if (/^20\d{2}[\/\-]\d{1,2}[\/\-]\d{1,2}$/.test(origin.replace(/\s/g, ''))) return true;
+  if (/^(株\)|㈱|\(株\))/.test(blob) && /御中|三徳|ベジコープ御中/.test(blob) && !/リーフ|レタス|菜/.test(blob)) return true;
   return false;
+}
+
+/** Keep only real product lines for 三徳 (drop greetings / address / signature). */
+function _sanIsProductRow(name, origin, spec, qtys) {
+  const n = String(name || '').trim();
+  const o = String(origin || '').trim();
+  const sp = String(spec || '').trim();
+  const blob = `${n}${o}${sp}`.replace(/[　\s]/g, '');
+  if (!blob) return false;
+  if (_sanIsNoiseRow([n, o, sp])) return false;
+  if (/ベジコープ|リーフ|レタス|菜|ねぎ|葱|ほうれん草|ハーブ|サニー|グリーン/.test(blob)) return true;
+  if (n && o && /千葉|茨城|群馬|長野|栃木|埼玉|静岡|神奈川|東京|北海道/.test(o) && !/^\d+$/.test(n)) return true;
+  if (n && (qtys || []).some(q => /^\d+$/.test(String(q)) && String(q) !== '0')) return true;
+  return false;
+}
+
+/** DeepSeek HTML leaks / OCR misreads (th, #, $+ → 総計). */
+function _sanCleanCell(text) {
+  let t = String(text ?? '').replace(/<[^>]+>/g, '').trim();
+  if (!t) return '';
+  const compact = t.replace(/[\s　]+/g, '');
+  if (/^(?:th|td|tr|thead|tbody|#|＃)$/i.test(compact)) return '';
+  if (/^(?:\$\+?|＄\+?|\$\s*\+|＄\s*＋)$/.test(compact)) return '総計';
+  if (/^(?:総計|合計|計)$/.test(compact)) return compact === '合計' ? '合計' : '総計';
+  return t;
+}
+
+function _sanIsJunkCell(text) {
+  const compact = String(text ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+  return /^(?:th|td|tr|thead|tbody|#|＃)$/i.test(compact);
+}
+
+function _sanIsTotalAlias(text) {
+  const compact = String(text ?? '').replace(/\s+/g, '');
+  return /^(?:総計|合計|計|\$\+?|＄\+?|\$\s*\+|＄\s*＋)$/.test(compact);
+}
+
+function _sanRejoinSpecFragments(name, origin, spec, qtys) {
+  name = String(name || '').trim();
+  origin = String(origin || '').trim();
+  spec = String(spec || '').trim();
+  qtys = (qtys || []).map(q => String(q || '').trim());
+  if (qtys.length && /^[gGｇＧ]$/.test(qtys[0] || '') && /\d/.test(spec)) {
+    spec = spec.replace(/\s+/g, '') + qtys[0];
+    qtys[0] = '0';
+  }
+  const m = spec.match(/^([０-９0-9]+)\s+([０-９0-9]{2})$/);
+  if (m && !/[gGｇＧ本袋]/.test(spec)) spec = `${m[1]}${m[2]}g`;
+  if (/^\d{1,3}$/.test(name)) name = '';
+  if (/^F[-−–]?$/i.test(origin)) origin = '';
+  return [name, origin, spec, qtys];
+}
+
+function _sanSplitLeftFields(name, origin, spec) {
+  name = String(name || '').trim();
+  origin = String(origin || '').trim();
+  spec = String(spec || '').trim();
+  const pullSpec = (text) => {
+    const m = String(text || '').trim().match(/^(.+?)[\s　]+((?:[０-９0-9]+\s*[gGｇＧｋＫkKgG]*[gGｇＧ]?|[SMLＸXLx]{1,3}|[０-９0-9]+本|[０-９0-9]+袋))$/);
+    return m ? [m[1].trim(), m[2].trim()] : [text, ''];
+  };
+  if (origin && (!spec || /^\d+$/.test(spec))) {
+    const [o2, s2] = pullSpec(origin);
+    if (s2) { origin = o2; spec = s2; }
+  }
+  if (!name && origin && origin.includes('ベジコープ') && !/[都道府県市区]|千葉|茨城|群馬|長野/.test(origin)) {
+    name = origin; origin = '';
+  }
+  if (origin && /^(?:[０-９0-9]+[gGｇＧ]|[SMLＸXLx]{1,3})$/.test(origin.replace(/\s/g, '')) && !spec) {
+    if (name && /千葉|茨城|群馬|長野|栃木/.test(name)) {
+      spec = origin; origin = name; name = '';
+    } else {
+      spec = origin; origin = '';
+    }
+  }
+  return [name, origin, spec];
+}
+
+function _sanExpandQtyCells(rawQtys, nDates) {
+  const tokens = [];
+  (rawQtys || []).forEach(q => {
+    const parts = String(q || '').match(/\d+/g);
+    if (parts && parts.length) tokens.push(...parts);
+    else tokens.push('');
+  });
+  const out = [];
+  for (let i = 0; i < tokens.length && out.length < nDates; i++) {
+    out.push(tokens[i] !== '' ? tokens[i] : '0');
+  }
+  while (out.length < nDates) out.push('0');
+  return out.slice(0, nDates);
+}
+
+/**
+ * Force 三徳 headings to 商品名|産地|規格|MM/DD…(OCR week)|総計.
+ * Example: 商品名|産地|規格|09/28|09/29|10/01|10/02|総計
+ * Splits stacked date headers; never weekday names; drops greeting/noise rows.
+ */
+function _normalizeSantokuOrderRows(hdr, body, baseIso) {
+  let header = (hdr || []).map(c => _sanCleanCell(c));
+  let rows = (body || []).map(r => (Array.isArray(r) ? r.map(c => _sanCleanCell(c)) : []));
+
+  // Drop leading row-index column when body col0 is all small ints + junk header.
+  if (header.length > 4 && rows.length && rows.every(r => /^\d{1,3}$/.test(String(r[0] || '').trim() || 'x'))) {
+    const h0 = String(header[0] || '').trim();
+    if (!h0 || _sanIsJunkCell(h0) || h0 === '#' || /^No\.?$/i.test(h0)) {
+      header = header.slice(1);
+      rows = rows.map(r => r.slice(1));
+    }
+  }
+
+  // Promote a body row that is really the date band into the header.
+  if (rows.length) {
+    const dateHits = rows[0].reduce((n, c) => n + (_sanParseDateLabels(c).length ? 1 : 0), 0);
+    const hdrDates = header.reduce((n, c) => n + (_sanParseDateLabels(c).length ? 1 : 0), 0);
+    if (dateHits >= 2 && hdrDates < 2) {
+      header = rows[0].slice();
+      rows = rows.slice(1);
+    }
+  }
+
+  const collected = [];
+  header.forEach(h => { _sanParseDateLabels(h).forEach(d => collected.push(d)); });
+  // Also pull dates from early body rows if header still blank (dates-in-row bug).
+  if (collected.length < 2) {
+    rows.slice(0, 2).forEach(r => {
+      (r || []).forEach(c => { _sanParseDateLabels(c).forEach(d => collected.push(d)); });
+    });
+  }
+  const week = _sanUniqueWeekDates(collected, baseIso);
+  const outHeader = [..._SAN_FIXED_HEADERS, ...week, '総計'];
+  const nDates = week.length;
+
+  // Locate original date / total indices on the source header.
+  const srcDateIdx = [];
+  let srcTotalIdx = -1;
+  header.forEach((h, i) => {
+    if (_sanParseDateLabels(h).length) srcDateIdx.push(i);
+    else if (_sanIsTotalAlias(h)) srcTotalIdx = i;
+  });
+  // If dates lived only in promoted header cells that also hold other labels,
+  // fall back to columns after the first 3 fixed.
+  if (!srcDateIdx.length) {
+    for (let i = 3; i < header.length; i++) {
+      if (i === srcTotalIdx) continue;
+      srcDateIdx.push(i);
+    }
+  }
+  if (srcTotalIdx < 0 && header.length) {
+    const last = header.length - 1;
+    if (!srcDateIdx.includes(last)) srcTotalIdx = last;
+  }
+
+  const outBody = [];
+  rows.forEach(r => {
+    if (_sanIsNoiseRow(r)) return;
+    // Skip a leftover date-band / th|#|$+ junk row.
+    const filled = (r || []).filter(c => String(c || '').trim());
+    const rowDateHits = (r || []).reduce((n, c) => n + (_sanParseDateLabels(c).length ? 1 : 0), 0);
+    const junkHits = (r || []).reduce((n, c) => {
+      if (_sanIsJunkCell(c)) return n + 1;
+      const s = String(c || '');
+      if (_sanIsTotalAlias(s) && !/総計|合計|計/.test(s.replace(/\s+/g, ''))) return n + 1;
+      return n;
+    }, 0);
+    if (rowDateHits >= Math.max(2, Math.floor(filled.length * 0.5))) return;
+    if (junkHits && junkHits + rowDateHits >= filled.length) return;
+
+    let name0 = r[0] || '';
+    let origin0 = r[1] || '';
+    let spec0 = r[2] || '';
+    let [name, origin, spec] = _sanSplitLeftFields(name0, origin0, spec0);
+    let rawQtys = srcDateIdx.length
+      ? srcDateIdx.map(i => r[i] || '')
+      : r.slice(3, 3 + Math.max(nDates, 1));
+    [name, origin, spec, rawQtys] = _sanRejoinSpecFragments(name, origin, spec, rawQtys);
+    if (!name && !origin && !spec) {
+      const qtyBlob = rawQtys.join('');
+      if (!/\d/.test(qtyBlob)) return;
+    }
+    const qtys = nDates ? _sanExpandQtyCells(rawQtys, nDates) : [];
+    let total = srcTotalIdx >= 0 ? _sanCleanCell(r[srcTotalIdx] || '') : '';
+    if (total === '総計' || total === '合計' || _sanIsJunkCell(total)) total = '';
+    if (!total && qtys.length) {
+      total = String(qtys.reduce((s, q) => s + (parseInt(q, 10) || 0), 0));
+    }
+    if (!_sanIsProductRow(name, origin, spec, qtys)) return;
+    outBody.push([name, origin, spec, ...qtys, total]);
+  });
+
+  return { header: outHeader, body: outBody };
 }
 
 function _isNanohanaClient(client) {
@@ -6779,7 +7054,7 @@ function _buildClientExtractedSheet(sheets, client) {
     return null;
   }
 
-  // 三徳: clone dedicated OCR sheet (keep all date cols + zeros).
+  // 三徳: clone → normalize to 商品名|産地|規格|MM/DD…|総計.
   if (_isSantokuClient(client)) {
     const sanSheet = sheets.find(s => s && String(s.name || '') === '三徳 OCR')
       || sheets.find(s => s && String(s.name || '').includes('三徳'))
@@ -6792,15 +7067,18 @@ function _buildClientExtractedSheet(sheets, client) {
         .filter((_, ri) => ri !== hdrIdx)
         .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
         .filter(r => r.some(v => String(v).trim()));
-      if (body.length) {
+      const baseIso = sanSheet.headingBaseDate || _detectSheetInitialIsoDate(sanSheet) || '';
+      const norm = _normalizeSantokuOrderRows(hdr, body, baseIso);
+      if (norm.body.length) {
         return {
           name: (client.name_ja || client.code || '') + ' 発注書',
-          rows: [hdr, ...body],
+          rows: [norm.header, ...norm.body],
           hasHeader: true,
           headerIdx: 0,
           customHeaders: [],
-          clientHeaders: hdr.slice(),
+          clientHeaders: norm.header.slice(),
           clientHeadingId: client.id != null ? client.id : null,
+          headingBaseDate: baseIso || null,
         };
       }
     }
@@ -7373,6 +7651,43 @@ async function openOrderPreview(jobId, filename) {
   _xlsSheets = _buildSheets(result);
   _xlsActiveSheet = 0;
 
+  // 三徳: rewrite every data sheet in place (Sheet1/Table 1/発注書) so greetings,
+  // 御中, stacked dates, and th/#/$+ never remain — even if clientHeadingId was set.
+  {
+    const sanClientEarly = (() => {
+      const cid = result.client?.id;
+      if (cid != null) {
+        const byId = _xlsAllClients.find(c => String(c.id) === String(cid));
+        if (byId) return byId;
+      }
+      const fromSel = clientSelectEl && clientSelectEl.value
+        ? _xlsAllClients.find(c => String(c.id) === String(clientSelectEl.value))
+        : null;
+      if (fromSel && _isSantokuClient(fromSel)) return fromSel;
+      return _xlsAllClients.find(c => _isSantokuClient(c)) || null;
+    })();
+    if (sanClientEarly && _isSantokuClient(sanClientEarly)) {
+      _xlsSheets.forEach(sheet => {
+        if (!sheet || sheet.name === 'Full Text') return;
+        const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
+        const hdr = Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx].map(c => String(c ?? '')) : [];
+        const body = (sheet.rows || []).filter((_, ri) => ri !== hIdx)
+          .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
+        const baseIso = sheet.headingBaseDate || _detectSheetInitialIsoDate(sheet) || result.client?.headingBaseDate || '';
+        const norm = _normalizeSantokuOrderRows(hdr, body, baseIso);
+        if (norm.header.length >= 4) {
+          sheet.rows = [norm.header, ...norm.body];
+          sheet.hasHeader = true;
+          sheet.headerIdx = 0;
+          sheet.clientHeaders = norm.header.slice();
+          sheet.clientHeadingId = sanClientEarly.id != null ? sanClientEarly.id : sheet.clientHeadingId;
+          if (baseIso) sheet.headingBaseDate = baseIso;
+          if (/^Sheet1$/i.test(String(sheet.name || ''))) sheet.name = 'Table 1';
+        }
+      });
+    }
+  }
+
   // Populate Client Format dropdown & detect matched client
   if (clientSelectEl) {
     clientSelectEl.innerHTML = '<option value="">— Select Client —</option>' +
@@ -7416,7 +7731,12 @@ async function openOrderPreview(jobId, filename) {
       const detectedClient = _xlsAllClients.find(c => String(c.id) === String(initialClientId));
       if (detectedClient) {
         _xlsSheets.forEach(sheet => {
-          if (sheet.clientHeadingId == null) {
+          if (!sheet || sheet.name === 'Full Text') return;
+          if (_isSantokuClient(detectedClient)) {
+            sheet.clientHeadingId = null;
+            _applyClientHeadingToSheet(sheet, detectedClient);
+            if (/^Sheet1$/i.test(String(sheet.name || ''))) sheet.name = 'Table 1';
+          } else if (sheet.clientHeadingId == null) {
             _applyClientHeadingToSheet(sheet, detectedClient);
           }
         });
@@ -7845,8 +8165,31 @@ async function openOrderPreview(jobId, filename) {
 
   loading.classList.add('hidden');
   if (_xlsSheets.length > 0) {
-    const _orderIdx = _xlsSheets.findIndex(s => s && /発注書|発注リスト/.test(String(s.name || '')));
-    _xlsActiveSheet = _orderIdx >= 0 ? _orderIdx : 0;
+    // Prefer 発注書 for most clients; 三徳 defaults to Table 1.
+    let defaultIdx = 0;
+    const _xlsClient = (typeof _getXlsSelectedClient === 'function' && _getXlsSelectedClient())
+      || (clientSelectEl && clientSelectEl.value
+        ? _xlsAllClients.find(c => String(c.id) === String(clientSelectEl.value))
+        : null);
+    if (_xlsClient && _isSantokuClient(_xlsClient)) {
+      _xlsSheets.forEach(s => {
+        if (s && /^Sheet1$/i.test(String(s.name || ''))) s.name = 'Table 1';
+      });
+      const dataTabs = Array.from(sheetTabsEl.querySelectorAll('.xls-sheet-tab:not(.xls-sheet-tab-doc)'));
+      dataTabs.forEach((tab, i) => { if (_xlsSheets[i]) tab.textContent = _xlsSheets[i].name; });
+      const t1 = _xlsSheets.findIndex(s => /^Table\s*1$/i.test(String(s?.name || '').trim()));
+      if (t1 >= 0) defaultIdx = t1;
+      else {
+        const nonOrder = _xlsSheets.findIndex(s =>
+          s && s.name !== 'Full Text' && !/発注書|発注リスト/.test(String(s.name || ''))
+        );
+        if (nonOrder >= 0) defaultIdx = nonOrder;
+      }
+    } else {
+      const _orderIdx = _xlsSheets.findIndex(s => s && /発注書|発注リスト/.test(String(s.name || '')));
+      defaultIdx = _orderIdx >= 0 ? _orderIdx : 0;
+    }
+    _xlsActiveSheet = defaultIdx;
     document.getElementById('xlsDocWrap').classList.add('hidden');
     document.getElementById('xlsGridWrap').classList.remove('hidden');
     const _fbar = document.querySelector('.xls-formulabar');
@@ -7854,6 +8197,7 @@ async function openOrderPreview(jobId, filename) {
     const _cbar = document.getElementById('xlsClientHeadingBar');
     if (_cbar) _cbar.classList.remove('xls-client-bar-hidden');
     const _allSheetTabs = Array.from(sheetTabsEl.querySelectorAll('.xls-sheet-tab:not(.xls-sheet-tab-doc)'));
+    _allSheetTabs.forEach(t => t.classList.remove('active'));
     const _targetTab = _allSheetTabs[_xlsActiveSheet] || _allSheetTabs[0];
     if (_targetTab) _targetTab.classList.add('active');
     _renderXlsGrid(_xlsSheets[_xlsActiveSheet]);
@@ -8413,6 +8757,25 @@ function _applyClientFormattingToTable(origHeaders, bodyRows2D, activeClient, re
       maxCols: deduped.headers.length,
     };
   }
+  // 三徳: never leave th/#/$+ or date-band rows in the Tables grid.
+  if (_isSantokuClient(activeClient)) {
+    let srcHeaders = safeHeaders;
+    let srcBody = safeRows;
+    if (headerIncludedInRows && safeRows.length > 1) {
+      const det = _detectHeaderRow(safeRows);
+      const idx = det >= 0 ? det : (fallbackHeaderIdx >= 0 ? fallbackHeaderIdx : 0);
+      srcHeaders = safeRows[idx] || safeHeaders;
+      srcBody = safeRows.filter((_, i) => i !== idx);
+    }
+    const baseIso = (res && (res.headingBaseDate || res.client?.headingBaseDate)) || '';
+    const norm = _normalizeSantokuOrderRows(srcHeaders, srcBody, baseIso);
+    return {
+      headerCols: norm.header,
+      bodyRows: norm.body,
+      isClientFormatted: true,
+      maxCols: norm.header.length,
+    };
+  }
   const allSampleRows = safeHeaders.length ? [safeHeaders, ...safeRows] : safeRows;
   const enrichedCols = _getClientEnrichedHeaders(activeClient, allSampleRows, res);
   if (!enrichedCols.length) {
@@ -8807,10 +9170,12 @@ function renderResults(res, opts = {}) {
     );
   } else if (santokuSheet) {
     const sIdx = santokuSheet.headerIdx >= 0 ? santokuSheet.headerIdx : 0;
-    const sHeaders = (santokuSheet.rows[sIdx] || []).map(c => String(c ?? ''));
-    const sBody = santokuSheet.rows.slice(sIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const sHeadersRaw = (santokuSheet.rows[sIdx] || []).map(c => String(c ?? ''));
+    const sBodyRaw = santokuSheet.rows.slice(sIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const baseIso = santokuSheet.headingBaseDate || _detectSheetInitialIsoDate(santokuSheet) || '';
+    const norm = _normalizeSantokuOrderRows(sHeadersRaw, sBodyRaw, baseIso);
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
-      esc(santokuSheet.name || '三徳'), sHeaders, sBody, true
+      esc(santokuSheet.name || '三徳'), norm.header, norm.body, true
     );
   } else if (rosenSheet) {
     // Keep sparse blank day qty — do not shift cols via generic remapper.
