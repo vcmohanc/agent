@@ -1,4 +1,4 @@
-﻿/* OCR System — app.js */
+/* OCR System — app.js */
 "use strict";
 
 // When opened as file:// the browser can't resolve relative /api paths.
@@ -44,7 +44,6 @@ const API_BASE = location.protocol === "file:" ? "http://localhost:8080" : "";
       if (target === 'todayOrder') initTodayOrderView();
       if (target === 'order') initOrderView();
       if (target === 'clients') initClientsView();
-      if (target === 'savedJson') initSavedJsonView();
     });
   });
 
@@ -70,10 +69,12 @@ function _clientOcrProfileLabel(clientOrCode) {
   if (clientOrCode && clientOrCode.ocr_profile_label) return clientOrCode.ocr_profile_label;
   return ({
     haibukiya_layout: '専用OCR（灰吹屋レイアウト）',
-    wald: '専用OCR（ワルドデリカ）',
-
+    wald: '専用OCR（ワールドデリカ）',
+    greenwald: '専用OCR（グリーンワルド様）',
+    santoku: '専用OCR（三徳）',
     rosen: '専用OCR（ローゼン）',
     joso: '専用OCR（常総）',
+    fusui: '専用OCR（風水プロジェクト）',
     nanohana: '専用OCR（なのはな）',
     generic: '汎用（見出し/スキップ設定）',
   })[profile] || profile;
@@ -164,9 +165,11 @@ const TODAY_FMT_LABELS = {
   tsukiji: '築地産直ファーム',
   props_japan: 'プロップスジャパン 注文書',
   national_azabu: 'ナショナル麻布 発注書',
+  fusui: '風水プロジェクト 発注書',
   greenworld: 'グリーンワールド 発注書',
   rosen: 'ローゼン 発注リスト',
   worlddelica: 'ワールドデリカ 発注書',
+  josoSeikyo: '常総生協',
 };
 const TODAY_ORDER_FORMATS = {
   chiba: {
@@ -231,7 +234,7 @@ const TODAY_ORDER_FORMATS = {
     titleMatch: '築地',
   },
   greenworld: {
-    cols: 7,
+    cols: 8,
     dayStartCol: null,
     dayStep: 1,
     storageKey: 'ocr_today_order_sheet_v1_greenworld',
@@ -267,10 +270,34 @@ const TODAY_ORDER_FORMATS = {
     defaultDate: '2026-10-25',
     titleMatch: 'ワールドデリカ',
   },
+  fusui: {
+    cols: 7,
+    dayStartCol: null,
+    dayStep: 1,
+    storageKey: 'ocr_today_order_sheet_v1_fusui',
+    legacyStorageKey: null,
+    xlsxFile: 'fusui_order.xlsx',
+    downloadName: '発注書_株式会社風水プロジェクト.xlsx',
+    csvName: '風水プロジェクト_発注書.csv',
+    defaultDate: '2026-10-22',
+    titleMatch: '風水',
+  },
+  josoSeikyo: {
+    cols: 8,
+    dayStartCol: null,
+    dayStep: 1,
+    storageKey: 'ocr_today_order_sheet_v1_josoSeikyo',
+    legacyStorageKey: null,
+    xlsxFile: 'joso_order.xlsx',
+    downloadName: '発注明細書_常総生協.xlsx',
+    csvName: '常総生協_発注明細書.csv',
+    defaultDate: '2026-10-29',
+    titleMatch: '常総',
+  },
 
 };
 const TODAY_GREENWORLD_PRESETS = [
-  { no: '1', name: '有機カリーノケール（長野県産）', spec: '1ケース', irisu: '', cases: '2', price: '', total: '' },
+  { date: '', no: '1', name: '有機カリーノケール（長野県産）', spec: '1ケース', irisu: '', cases: '2', price: '', total: '' },
 ];
 const TODAY_ROSEN_PRESETS = [
   { code: '', name: '特別栽培ベビーリーフ40gパック', irisu: '', cost: '', total: '', days: ['', '', '', '', '', '', ''], note: '' },
@@ -284,6 +311,8 @@ const TODAY_WORLDDELICA_PRESETS = [
   { date: '', name: '有機フィノッキオ', qty: '', unit: '袋', note: '' },
   { date: '', name: '群馬県産有機カリーノケール5入', qty: '', unit: '箱', note: '' },
 ];
+const TODAY_FUSUI_PRESETS = [];
+const TODAY_JOSO_PRESETS = [];
 
 const TODAY_PRESET_ITEMS = ['大根', '赤からし水菜', '小江戸菜', 'スイスチャード', 'ほうれん草', 'キャベツ', 'ホテル風か様用'];
 const TODAY_TSUKIJI_PRESETS = [
@@ -437,13 +466,13 @@ function _createTodayOrderInitialRows(fmt = _todayOrderCurrentFormat) {
       { type: 'meta',   cells: pad('宛先：株式会社ベジコープ ご担当者様　／　担当：中谷（TEL 03-3857-7330　FAX 03-3857-7337）') },
       { type: 'meta',   cells: pad('発注日：2026年10月8日　／　店着予定日：2026年10月11日') },
       { type: 'spacer', cells: Array(ncols).fill('') },
-      { type: 'header', cells: ['No.', '商品名', '規格', '入数', 'ケース数', '価格（CS）', '合計'] },
+      { type: 'header', cells: ['発注日', 'No.', '商品名', '規格', '入数', 'ケース数', '価格（CS）', '合計'] },
       ...TODAY_GREENWORLD_PRESETS.map(p => ({
         type: 'item',
-        cells: [p.no, p.name, p.spec, p.irisu, p.cases, p.price, p.total]
+        cells: [p.date, p.no, p.name, p.spec, p.irisu, p.cases, p.price, p.total]
       })),
       { type: 'spacer', cells: Array(ncols).fill('') },
-      { type: 'data',   cells: ['合計（ケース数）', '', '', '', '2', '', ''] },
+      { type: 'data',   cells: ['合計（ケース数）', '', '', '', '', '2', '', ''] },
       { type: 'spacer', cells: Array(ncols).fill('') },
       { type: 'note',   cells: pad('※ 今回の発注は「有機カリーノケール（長野県産）2ケース」のみ（黄色）。価格欄は原本で未記入。') },
       { type: 'note',   cells: pad('※ ご確認のうえ、納品書の返信をお願いします。') },
@@ -567,6 +596,59 @@ function _createTodayOrderInitialRows(fmt = _todayOrderCurrentFormat) {
       { type: 'spacer',   cells: Array(ncols).fill('') },
       { type: 'note',     cells: pad('※ 発注数の単位はケース（cs）。グレー斜線は納品なし。') },
       { type: 'note',     cells: pad('※ 発注数の入っている品目のみ表示（発注なし・休止の品目は省略）。') },
+    ];
+    for (let i = 0; i < 4; i++) {
+      rows.push({ type: 'data', cells: Array(ncols).fill('') });
+    }
+    return rows;
+  }
+
+  if (fmt === 'fusui') {
+    const ncols = TODAY_ORDER_FORMATS.fusui.cols;
+    const pad = (text) => [text, ...Array(ncols - 1).fill('')];
+    const rows = [
+      { type: 'title',  cells: pad('発注書　株式会社風水プロジェクト（ゆうき市場）') },
+      { type: 'meta',   cells: pad('株式会社ベジコープ 御中（12765）　／　発注者：青果発注 宮島　／　No.000000437576') },
+      { type: 'meta',   cells: pad('ゆうき市場事業本部 ㈱風水プロジェクト 〒155-0032 東京都世田谷区代沢　TEL 050-5527-2131　FAX 03-5433-4185') },
+      { type: 'meta',   cells: pad('発注日：2026年10月22日　／　納品指定日：2026年10月25日（日）　／　納品場所：引取にて') },
+      { type: 'spacer', cells: Array(ncols).fill('') },
+      { type: 'header', cells: ['商品コード', '商品名', '規格数量', 'C/S入数', '数量', '単価（円）', '金額（円）'] },
+      { type: 'item',   cells: ['1029510171', '有機青じそ 10枚P 有機認証（広島県）出来商店', '10枚P', '', '100', '125', '12,500'] },
+      { type: 'spacer', cells: Array(ncols).fill('') },
+      { type: 'note',   cells: pad('※ 上記住所は納品場所ではありません。受注の返信FAXは上記の番号へお願いします。') },
+      { type: 'note',   cells: pad('※ 内容確認後、返信をお願いします。変更がある場合はお電話ください。') },
+    ];
+    for (let i = 0; i < 4; i++) {
+      rows.push({ type: 'data', cells: Array(ncols).fill('') });
+    }
+    return rows;
+  }
+
+  if (fmt === 'josoSeikyo') {
+    const ncols = TODAY_ORDER_FORMATS.josoSeikyo.cols;
+    const pad = (text) => [text, ...Array(ncols - 1).fill('')];
+    const rows = [
+      { type: 'title',  cells: pad('常総生協　発注明細書') },
+      { type: 'meta',   cells: pad('納期：2026年10月29日（木）　10月4回 ／ 発注日：2026年10月23日') },
+      { type: 'meta',   cells: pad('発注元：常総生活協同組合　本部物流システムG ／ 納入先：茨城県守谷市本町281') },
+      { type: 'spacer', cells: Array(ncols).fill('') },
+      { type: 'header', cells: ['OCR No.', '商品名', '規格', '納品数', '単価（円）', '入数', '発注数', '金額（円）'] },
+      { type: 'item',   cells: ['51', '館野さんの梨（新高）', '2〜3玉（約1kg）', '', '470', '1', '', ''] },
+      { type: 'item',   cells: ['70', 'レタス', '1玉', '', '170', '1', '', ''] },
+      { type: 'item',   cells: ['71', 'サニーレタス', '1玉', '', '155', '1', '', ''] },
+      { type: 'item',   cells: ['74', '小松菜', '1束（200g）', '', '155', '1', '', ''] },
+      { type: 'item',   cells: ['78', 'ベビーリーフ', '40g', '', '145', '1', '', ''] },
+      { type: 'item',   cells: ['84', '白菜', '1玉', '', '320', '1', '', ''] },
+      { type: 'item',   cells: ['85', 'ミニ白菜', '1玉（600〜800g）', '', '165', '1', '', ''] },
+      { type: 'item',   cells: ['91', 'キャベツ', '1玉', '', '200', '1', '', ''] },
+      { type: 'item',   cells: ['92', 'キャベツ（カット）', '1/2カット（500g）', '', '140', '1', '', ''] },
+      { type: 'item',   cells: ['93', '大根', '1本（900g前後）', '', '180', '1', '', ''] },
+      { type: 'item',   cells: ['94', '大根（カット）', '1/2本（500g前後）', '', '125', '1', '', ''] },
+      { type: 'merged', cells: ['合計', '', '', '', '', '', '', ''] },
+      { type: 'spacer', cells: Array(ncols).fill('') },
+      { type: 'note',   cells: pad('※ 納品はAM必着でお願いいたします。PMになる場合はご連絡ください。') },
+      { type: 'note',   cells: pad('※ 納品書には発送日ではなく、上記の納期を納品日として記入してください。') },
+      { type: 'note',   cells: pad('※ 金額は単価×発注数で算出した参考値です。') },
     ];
     for (let i = 0; i < 4; i++) {
       rows.push({ type: 'data', cells: Array(ncols).fill('') });
@@ -744,9 +826,11 @@ function _renderTodayPresetChips() {
   const isGreenworld = _todayOrderCurrentFormat === 'greenworld';
   const isRosen = _todayOrderCurrentFormat === 'rosen';
   const isWorldDelica = _todayOrderCurrentFormat === 'worlddelica';
+  const isFusui = _todayOrderCurrentFormat === 'fusui';
+  const isJosoSeikyo = _todayOrderCurrentFormat === 'josoSeikyo';
   const items = isHaibukiya
     ? TODAY_HAIBUKIYA_PRESETS.map(p => p.name)
-    : (isProps ? TODAY_PROPS_PRESETS.map(p => p.name) : (isNationalAzabu ? TODAY_NATIONAL_AZABU_PRESETS.map(p => p.name) : (isTsukiji ? TODAY_TSUKIJI_PRESETS.map(p => p.name) : (isGreenworld ? TODAY_GREENWORLD_PRESETS.map(p => p.name) : (isRosen ? TODAY_ROSEN_PRESETS.map(p => p.name) : (isWorldDelica ? TODAY_WORLDDELICA_PRESETS.map(p => p.name) : TODAY_PRESET_ITEMS))))));
+    : (isProps ? TODAY_PROPS_PRESETS.map(p => p.name) : (isNationalAzabu ? TODAY_NATIONAL_AZABU_PRESETS.map(p => p.name) : (isTsukiji ? TODAY_TSUKIJI_PRESETS.map(p => p.name) : (isGreenworld ? TODAY_GREENWORLD_PRESETS.map(p => p.name) : (isRosen ? TODAY_ROSEN_PRESETS.map(p => p.name) : (isWorldDelica ? TODAY_WORLDDELICA_PRESETS.map(p => p.name) : (isFusui ? TODAY_FUSUI_PRESETS.map(p => p.name) : (isJosoSeikyo ? TODAY_JOSO_PRESETS.map(p => p.name) : TODAY_PRESET_ITEMS))))))));
 
   if (modalEl) {
     modalEl.innerHTML =
@@ -815,6 +899,20 @@ function _renderTodayPresetChips() {
             if (!firstAdded) firstAdded = tr;
           }
         });
+      } else if (_todayOrderCurrentFormat === 'fusui') {
+        TODAY_FUSUI_PRESETS.forEach(p => {
+          if (!existing.has(p.name)) {
+            const tr = _appendTodayModalItemRow({ ...p });
+            if (!firstAdded) firstAdded = tr;
+          }
+        });
+      } else if (_todayOrderCurrentFormat === 'josoSeikyo') {
+        TODAY_JOSO_PRESETS.forEach(p => {
+          if (!existing.has(p.name)) {
+            const tr = _appendTodayModalItemRow({ ...p });
+            if (!firstAdded) firstAdded = tr;
+          }
+        });
       } else {
         TODAY_PRESET_ITEMS.forEach(pName => {
           if (!existing.has(pName)) {
@@ -855,13 +953,15 @@ async function switchTodayOrderFormat(fmt) {
           ? '区分・産地・品目・備考で検索…'
           : (nextFmt === 'fusui'
                   ? '商品コード・商品名・規格で検索…'
-                  : (nextFmt === 'greenworld'
-                      ? 'No.・商品名・規格で検索…'
-                      : (nextFmt === 'rosen'
-                          ? '商品コード・商品名・備考で検索…'
-                          : (nextFmt === 'worlddelica'
-                              ? '納品日・商品名・備考で検索…'
-                              : (nextFmt === 'props_japan' ? '品番・品名・単位で検索…' : '品目・単位・備考で検索…'))))));
+                  : (nextFmt === 'josoSeikyo'
+                      ? 'コード・商品名・規格で検索…'
+                      : (nextFmt === 'greenworld'
+                          ? 'No.・商品名・規格で検索…'
+                          : (nextFmt === 'rosen'
+                              ? '商品コード・商品名・備考で検索…'
+                              : (nextFmt === 'worlddelica'
+                                  ? '納品日・商品名・備考で検索…'
+                                  : (nextFmt === 'props_japan' ? '品番・品名・単位で検索…' : '品目・単位・備考で検索…')))))));
   }
 
   _renderTodayPresetChips();
@@ -881,12 +981,14 @@ async function switchTodayOrderFormat(fmt) {
                 : (nextFmt === 'fusui'
                         ? '発注書フォーマットを「株式会社風水プロジェクト（7列）」に切り替えました'
                         : (nextFmt === 'greenworld'
-                            ? '発注書フォーマットを「グリーンワールド株式会社（7列）」に切り替えました'
+                            ? '発注書フォーマットを「グリーンワールド株式会社（8列）」に切り替えました'
                              : (nextFmt === 'rosen'
                                  ? '発注書フォーマットを「株式会社相鉄ローゼン（13列・7日間）」に切り替えました'
                                  : (nextFmt === 'worlddelica'
                                      ? '発注書フォーマットを「株式会社ワールドデリカ（5列）」に切り替えました'
-                                     : '発注書フォーマットを「千葉自動発注書（8列）」に切り替えました')))))));
+                                     : (nextFmt === 'josoSeikyo'
+                                         ? '発注書フォーマットを「常総生活協同組合（8列）」に切り替えました'
+                                         : '発注書フォーマットを「千葉自動発注書（8列）」に切り替えました'))))))));
   showToast(fmtToast);
 }
 
@@ -951,7 +1053,7 @@ function _getTodayHeaderDateSpan() {
 }
 
 function _syncTodayOrderMergedNotice() {
-  if (_todayOrderCurrentFormat === 'haibukiya' || _todayOrderCurrentFormat === 'props_japan' || _todayOrderCurrentFormat === 'national_azabu' || _todayOrderCurrentFormat === 'tsukiji' || _todayOrderCurrentFormat === 'greenworld' || _todayOrderCurrentFormat === 'rosen' || _todayOrderCurrentFormat === 'worlddelica') return;
+  if (_todayOrderCurrentFormat === 'haibukiya' || _todayOrderCurrentFormat === 'props_japan' || _todayOrderCurrentFormat === 'national_azabu' || _todayOrderCurrentFormat === 'tsukiji' || _todayOrderCurrentFormat === 'greenworld' || _todayOrderCurrentFormat === 'rosen' || _todayOrderCurrentFormat === 'worlddelica' || _todayOrderCurrentFormat === 'fusui' || _todayOrderCurrentFormat === 'josoSeikyo') return;
   const hasItems = _todayOrderRows.some(r => r.type === 'item');
   if (hasItems) {
     _todayOrderRows = _todayOrderRows.filter(r => r.type !== 'merged');
@@ -1008,8 +1110,8 @@ function _getTodayRowCellClass(rowObj, ci, val) {
       else if (ci === 3) cls += ' today-xls-header-right';
       else cls += ' today-xls-header-center';
     } else if (isGreenworld) {
-      if (ci === 1) cls += ' today-xls-header-left';
-      else if (ci >= 3) cls += ' today-xls-header-right';
+      if (ci === 0 || ci === 2) cls += ' today-xls-header-left';
+      else if (ci >= 4) cls += ' today-xls-header-right';
       else cls += ' today-xls-header-center';
     } else if (_todayOrderCurrentFormat === 'worlddelica') {
       if (ci === 1) cls += ' today-xls-header-left';
@@ -1058,10 +1160,11 @@ function _getTodayRowCellClass(rowObj, ci, val) {
     } else if (rowObj.type === 'item' && ci === 2) cls += ' today-xls-item-unit';
     else if (ci >= 3 || (val && /^[\d,，.\-￥¥\s]+$/.test(val) && /\d/.test(val))) cls += ' today-xls-num';
   } else if (isGreenworld) {
-    if (ci === 0) cls += ' today-xls-item-code';
-    else if (rowObj.type === 'item' && ci === 1) cls += ' today-xls-item-name';
-    else if (ci === 2 || ci === 3) cls += ' today-xls-text';
-    else if (ci >= 4) cls += ' today-xls-num';
+    if (ci === 0) cls += ' today-xls-text';
+    else if (ci === 1) cls += ' today-xls-item-code';
+    else if (rowObj.type === 'item' && ci === 2) cls += ' today-xls-item-name';
+    else if (ci === 3 || ci === 4) cls += ' today-xls-text';
+    else if (ci >= 5) cls += ' today-xls-num';
   } else if (isRosen) {
     if (ci === 0) cls += ' today-xls-item-code';
     else if (rowObj.type === 'item' && ci === 1) cls += ' today-xls-item-name';
@@ -1074,6 +1177,16 @@ function _getTodayRowCellClass(rowObj, ci, val) {
     else if (ci === 2) cls += ' today-xls-num';
     else if (ci === 3) cls += ' today-xls-item-unit';
     else if (ci === 4) cls += ' today-xls-note';
+  } else if (_todayOrderCurrentFormat === 'fusui') {
+    if (ci === 0) cls += ' today-xls-item-code';
+    else if (rowObj.type === 'item' && ci === 1) cls += ' today-xls-item-name';
+    else if (ci === 2 || ci === 3) cls += ' today-xls-text';
+    else if (ci >= 4) cls += ' today-xls-num';
+  } else if (_todayOrderCurrentFormat === 'josoSeikyo') {
+    if (ci === 0) cls += ' today-xls-item-code';
+    else if (rowObj.type === 'item' && ci === 1) cls += ' today-xls-item-name';
+    else if (ci === 2) cls += ' today-xls-text';
+    else if (ci === 3 || ci === 4 || ci === 5 || ci === 6 || ci === 7) cls += ' today-xls-num';
   } else {
     if (rowObj.type === 'item' && ci === 0) cls += ' today-xls-item-name';
     else if (ci === 1 && (rowObj.type === 'item' || String(rowObj.cells?.[0] || '').trim())) {
@@ -1288,6 +1401,7 @@ function _renderTodayModalTableHead(isoDateStr) {
     thead.innerHTML =
       `<tr>
         <th style="width:32px">#</th>
+        <th style="width:72px">発注日</th>
         <th style="width:50px">No.</th>
         <th style="min-width:260px">商品名 <span class="required">*</span></th>
         <th style="width:90px">規格</th>
@@ -1319,6 +1433,31 @@ function _renderTodayModalTableHead(isoDateStr) {
         <th style="width:70px">数量</th>
         <th style="width:70px">単位</th>
         <th style="min-width:140px">備考</th>
+        <th style="width:42px"></th>
+      </tr>`;
+  } else if (_todayOrderCurrentFormat === 'fusui') {
+    thead.innerHTML =
+      `<tr>
+        <th style="width:32px">#</th>
+        <th style="width:110px">商品コード</th>
+        <th style="min-width:260px">商品名 <span class="required">*</span></th>
+        <th style="width:90px">規格数量</th>
+        <th style="width:72px">C/S入数</th>
+        <th style="width:72px">数量</th>
+        <th style="width:90px">単価（円）</th>
+        <th style="width:90px">金額（円）</th>
+        <th style="width:42px"></th>
+      </tr>`;
+  } else if (_todayOrderCurrentFormat === 'josoSeikyo') {
+    thead.innerHTML =
+      `<tr>
+        <th style="width:32px">#</th>
+        <th style="width:72px">OCR No.</th>
+        <th style="min-width:260px">商品名 <span class="required">*</span></th>
+        <th style="width:90px">規格</th>
+        <th style="width:90px">単価（円）</th>
+        <th style="width:60px">入数</th>
+        <th style="width:72px">発注数</th>
         <th style="width:42px"></th>
       </tr>`;
   } else {
@@ -1477,6 +1616,7 @@ function _appendTodayModalItemRow(itemData = null) {
     const { td: noteTd } = makeInput('today-m-note', '備考', data.note || '');
     tr.appendChild(noteTd);
   } else if (_todayOrderCurrentFormat === 'greenworld') {
+    const { td: dateTd }   = makeInput('today-m-date', '10/8', data.date || '');
     const { td: noTd }     = makeInput('today-m-no', '1', data.no || '');
     const { td: nameTd }   = makeInput('today-m-name', '商品名', data.name || '');
     const { td: specTd }   = makeInput('today-m-spec', '1ケース', data.spec || '');
@@ -1484,6 +1624,7 @@ function _appendTodayModalItemRow(itemData = null) {
     const { td: casesTd }  = makeInput('today-m-cases today-m-num', '2', data.cases || '');
     const { td: priceTd }  = makeInput('today-m-price today-m-num', '', data.price || '');
     const { td: totalTd }  = makeInput('today-m-total today-m-num', '', data.total || '');
+    tr.appendChild(dateTd);
     tr.appendChild(noTd);
     tr.appendChild(nameTd);
     tr.appendChild(specTd);
@@ -1520,6 +1661,34 @@ function _appendTodayModalItemRow(itemData = null) {
     tr.appendChild(qtyTd);
     tr.appendChild(unitTd);
     tr.appendChild(noteTd);
+  } else if (_todayOrderCurrentFormat === 'fusui') {
+    const { td: codeTd }   = makeInput('today-m-code', '1029510171', data.code || '');
+    const { td: nameTd }   = makeInput('today-m-name', '商品名', data.name || '');
+    const { td: specTd }   = makeInput('today-m-spec', '10枚P', data.spec || '');
+    const { td: irisuTd }  = makeInput('today-m-irisu today-m-num', '', data.irisu || '');
+    const { td: qtyTd }    = makeInput('today-m-qty today-m-num', '', data.qty || '');
+    const { td: priceTd }  = makeInput('today-m-price today-m-num', '', data.price || '');
+    const { td: amountTd } = makeInput('today-m-amount today-m-num', '', data.amount || '');
+    tr.appendChild(codeTd);
+    tr.appendChild(nameTd);
+    tr.appendChild(specTd);
+    tr.appendChild(irisuTd);
+    tr.appendChild(qtyTd);
+    tr.appendChild(priceTd);
+    tr.appendChild(amountTd);
+  } else if (_todayOrderCurrentFormat === 'josoSeikyo') {
+    const { td: ocrTd }   = makeInput('today-m-ocr', 'No.', data.ocr || '');
+    const { td: nameTd }  = makeInput('today-m-name', '商品名', data.name || '');
+    const { td: specTd }  = makeInput('today-m-spec', '1玉', data.spec || '');
+    const { td: tankaTd } = makeInput('today-m-tanka today-m-num', '', data.tanka || '');
+    const { td: irisuTd } = makeInput('today-m-irisu today-m-num', '1', data.irisu || '1');
+    const { td: qtyTd }   = makeInput('today-m-qty today-m-num', '', data.qty || '');
+    tr.appendChild(ocrTd);
+    tr.appendChild(nameTd);
+    tr.appendChild(specTd);
+    tr.appendChild(tankaTd);
+    tr.appendChild(irisuTd);
+    tr.appendChild(qtyTd);
   } else {
     if (isProps) {
       const { td: codeTd } = makeInput('today-m-code', '例: Y682', data.code || '');
@@ -1657,7 +1826,7 @@ function _fillTodayModalPreset(presetName) {
                 : (isFusui
                         ? (TODAY_FUSUI_PRESETS.find(p => p.name === presetName) || { code: '', name: presetName, spec: '', qty: '', price: '', amount: '' })
                         : (isGreenworld
-                            ? (TODAY_GREENWORLD_PRESETS.find(p => p.name === presetName) || { no: '', name: presetName, spec: '', irisu: '', cases: '', price: '', total: '' })
+                            ? (TODAY_GREENWORLD_PRESETS.find(p => p.name === presetName) || { date: '', no: '', name: presetName, spec: '', irisu: '', cases: '', price: '', total: '' })
                              : (_todayOrderCurrentFormat === 'rosen'
                                  ? (TODAY_ROSEN_PRESETS.find(p => p.name === presetName) || { code: '', name: presetName, irisu: '', cost: '', total: '', days: Array(7).fill(''), note: '' })
                                  : (_todayOrderCurrentFormat === 'worlddelica'
@@ -1722,6 +1891,7 @@ function _fillTodayModalPreset(presetName) {
       if (emptyRow.querySelector('.today-m-amount')) emptyRow.querySelector('.today-m-amount').value = presetObj.amount || '';
       (emptyRow.querySelector('.today-m-qty') || emptyRow.querySelector('.today-m-name'))?.focus();
     } else if (isGreenworld) {
+      if (emptyRow.querySelector('.today-m-date')) emptyRow.querySelector('.today-m-date').value = presetObj.date || '';
       if (emptyRow.querySelector('.today-m-no')) emptyRow.querySelector('.today-m-no').value = presetObj.no || '';
       emptyRow.querySelector('.today-m-name').value = presetObj.name || '';
       if (emptyRow.querySelector('.today-m-spec')) emptyRow.querySelector('.today-m-spec').value = presetObj.spec || '';
@@ -1877,13 +2047,14 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
                             })
                           : (isGreenworld
                               ? _appendTodayModalItemRow({
-                                  no: row.cells[0] || '',
-                                  name: row.cells[1] || '',
-                                  spec: row.cells[2] || '',
-                                  irisu: row.cells[3] || '',
-                                  cases: row.cells[4] || '',
-                                  price: row.cells[5] || '',
-                                  total: row.cells[6] || '',
+                                  date: row.cells[0] || '',
+                                  no: row.cells[1] || '',
+                                  name: row.cells[2] || '',
+                                  spec: row.cells[3] || '',
+                                  irisu: row.cells[4] || '',
+                                  cases: row.cells[5] || '',
+                                  price: row.cells[6] || '',
+                                  total: row.cells[7] || '',
                                 })
                               : (isRosen
                                   ? _appendTodayModalItemRow({
@@ -1955,6 +2126,16 @@ function openTodayOrderItemModal(rowIdx = null, presetName = '', options = {}) {
       TODAY_JOSO_PRESETS.forEach((p, idx) => {
         const tr = _appendTodayModalItemRow({ ...p });
         if (idx === 0) focusEl = tr?.querySelector('.today-m-qty');
+      });
+    } else if (isFusui) {
+      TODAY_FUSUI_PRESETS.forEach((p, idx) => {
+        const tr = _appendTodayModalItemRow({ ...p });
+        if (idx === 0) focusEl = tr?.querySelector('.today-m-name');
+      });
+    } else if (isGreenworld) {
+      TODAY_GREENWORLD_PRESETS.forEach((p, idx) => {
+        const tr = _appendTodayModalItemRow({ ...p });
+        if (idx === 0) focusEl = tr?.querySelector('.today-m-name');
       });
     } else {
       TODAY_PRESET_ITEMS.forEach((pName, idx) => {
@@ -3207,13 +3388,14 @@ async function initTodayOrderView() {
 
             collected.push({ category: '', cells: [code, name, spec, irisu, qty, price, amount] });
           } else if (isGreenworld) {
+            const date = (tr.querySelector('.today-m-date')?.value || '').trim();
             const no = (tr.querySelector('.today-m-no')?.value || '').trim();
             const spec = (tr.querySelector('.today-m-spec')?.value || '').trim();
             const irisu = (tr.querySelector('.today-m-irisu')?.value || '').trim();
             const cases = (tr.querySelector('.today-m-cases')?.value || '').trim();
             const price = (tr.querySelector('.today-m-price')?.value || '').trim();
             const total = (tr.querySelector('.today-m-total')?.value || '').trim();
-            const hasAny = Boolean(no || name || spec || irisu || cases || price || total);
+            const hasAny = Boolean(date || no || name || spec || irisu || cases || price || total);
             if (!hasAny) continue;
 
             if (!name) {
@@ -3223,7 +3405,7 @@ async function initTodayOrderView() {
               break;
             }
 
-            collected.push({ category: '', cells: [no, name, spec, irisu, cases, price, total] });
+            collected.push({ category: '', cells: [date, no, name, spec, irisu, cases, price, total] });
           } else if (_todayOrderCurrentFormat === 'rosen') {
             const code = (tr.querySelector('.today-m-code')?.value || '').trim();
             const irisu = (tr.querySelector('.today-m-irisu')?.value || '').trim();
@@ -4475,6 +4657,93 @@ function _updateXlsClientBarUI() {
   }
   if (saveBtn) saveBtn.disabled = !client;
   if (editBtn) editBtn.disabled = !client;
+}
+
+function _extractOrderDate(res) {
+  if (!res) return null;
+  const dateRe = /(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)/;
+  const compactDate = (s) => String(s || '').replace(/\s+/g, '');
+
+  // Prefer already-extracted 発注日 from dedicated greenwald / client rows.
+  const extractedLists = [
+    res.greenwald_extracted_rows,
+    res.paddle_extracted_rows,
+  ];
+  for (const list of extractedLists) {
+    if (!Array.isArray(list)) continue;
+    for (const row of list) {
+      if (!row || typeof row !== 'object') continue;
+      const v = compactDate(row['発注日'] || '');
+      if (dateRe.test(v)) return v.match(dateRe)[1].replace(/\s+/g, '');
+    }
+  }
+  const sheets = Array.isArray(res.custom_sheets) ? res.custom_sheets : [];
+  for (const sheet of sheets) {
+    const rows = sheet && Array.isArray(sheet.rows) ? sheet.rows : [];
+    if (rows.length < 2) continue;
+    const hdr = (rows[0] || []).map(c => String(c ?? ''));
+    const di = hdr.findIndex(h => String(h).includes('発注日'));
+    if (di < 0) continue;
+    for (let ri = 1; ri < rows.length; ri++) {
+      const v = compactDate((rows[ri] || [])[di]);
+      if (dateRe.test(v)) return v.match(dateRe)[1].replace(/\s+/g, '');
+    }
+  }
+
+  const tables = res.tables || res.docling?.tables || [];
+  for (const tbl of tables) {
+    const rows = tbl.data || [];
+    if (!rows.length) continue;
+    const cells = [];
+    for (const row of rows) {
+      for (const val of Object.values(row)) cells.push(String(val || '').trim());
+    }
+    for (let i = 0; i < cells.length; i++) {
+      if (cells[i].includes('発注日') && !cells[i].includes('店着')) {
+        const same = cells[i].match(dateRe);
+        if (same) return compactDate(same[1]);
+        for (let j = i + 1; j < Math.min(i + 5, cells.length); j++) {
+          const m = cells[j].match(dateRe);
+          if (m) return compactDate(m[1]);
+        }
+      }
+    }
+  }
+  const text = String(res.fused_text || res.text || '').normalize('NFKC');
+  const m = text.match(/発注日[：:\s]*(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)/);
+  if (m) return compactDate(m[1]);
+  // Label and date often land on consecutive OCR lines.
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].includes('発注日') || lines[i].includes('店着')) continue;
+    const onLine = lines[i].match(dateRe);
+    if (onLine) return compactDate(onLine[1]);
+    if (i + 1 < lines.length) {
+      const next = lines[i + 1].match(dateRe);
+      if (next) return compactDate(next[1]);
+    }
+  }
+  return null;
+}
+
+/** Fill blank 発注日 cells from letterhead / extracted date. Never drop the column. */
+function _fillOrderDateColumn(headers, bodyRows, res) {
+  const hdrs = Array.isArray(headers) ? headers.map(c => String(c ?? '')) : [];
+  const dateIdx = hdrs.findIndex(h => h.includes('発注日'));
+  if (dateIdx < 0 || !Array.isArray(bodyRows)) return bodyRows;
+  let orderDate = '';
+  for (const row of bodyRows) {
+    const v = String((row || [])[dateIdx] || '').trim();
+    if (v) { orderDate = v; break; }
+  }
+  if (!orderDate) orderDate = _extractOrderDate(res) || '';
+  if (!orderDate) return bodyRows;
+  return bodyRows.map(r => {
+    const copy = Array.isArray(r) ? r.slice() : [];
+    while (copy.length < hdrs.length) copy.push('');
+    if (!String(copy[dateIdx] || '').trim()) copy[dateIdx] = orderDate;
+    return copy;
+  });
 }
 
 function _applyClientHeadingToSheet(sheet, client) {
@@ -6139,12 +6408,29 @@ function _clientOcrProfile(client) {
   const code = _clientCode(client);
   if (!code) return '';
   if (code === 'haibukiya' || code === 'national' || code === 'national_azabu') return 'haibukiya_layout';
-  if (code === 'wald_delica' || code === 'worlddelica') return 'wald';
-
+  if (code === 'worlddelica') return 'wald';
+  if (code === 'greenwald') return 'greenwald';
+  if (code === 'santoku') return 'santoku';
+  if (code === 'chiba santoku' || code === 'chiba_santoku' || /^chiba[_-]?gunma$/.test(code)) return 'chiba_gunma';
   if (code === 'rosen') return 'rosen';
   if (code === 'joso' || code === 'jososeikyo') return 'joso';
+  if (code === 'fusui_project' || code === 'fusui') return 'fusui';
   if (code === 'nanohana') return 'nanohana';
   return 'generic';
+}
+
+function _isGreenwaldClient(client) {
+  return _clientOcrProfile(client) === 'greenwald';
+}
+
+function _isSantokuClient(client) {
+  if (!client) return false;
+  if (_clientOcrProfile(client) === 'santoku') return true;
+  const code = String(client.code || '').trim().toLowerCase();
+  if (code === 'santoku') return true;
+  // Never treat 千葉_群馬 / chiba santoku as 三徳 dedicated OCR.
+  if (/chiba|群馬|gunma/.test(`${code} ${client.name_ja || ''}`)) return false;
+  return false;
 }
 
 function _isNanohanaClient(client) {
@@ -6289,7 +6575,7 @@ function _haiCleanCell(header, value) {
 }
 
 function _isWaldClient(client) {
-  // Exact wald_delica only — never greenwald (old /wald/ regex bled).
+  // worlddelica — code-exact profile check.
   return _clientOcrProfile(client) === 'wald';
 }
 
@@ -6353,7 +6639,7 @@ function _alignRowsToWaldColumns(headers, bodyRows) {
 function _buildClientExtractedSheet(sheets, client) {
   if (!client) return null;
   const cols = _parseClientHeadingCols(client);
-  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isRosenClient(client)) return null;
+  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isRosenClient(client) && !_isGreenwaldClient(client) && !_isSantokuClient(client)) return null;
 
   const mainSheet = sheets.find(s => s.name !== 'Full Text') || sheets[0];
   if (!mainSheet || !mainSheet.rows || mainSheet.rows.length < 2) return null;
@@ -6439,6 +6725,73 @@ function _buildClientExtractedSheet(sheets, client) {
       }
     }
     // Do not fall through to the fixed-column remapper — that drops date qty.
+    return null;
+  }
+
+  // 三徳: clone dedicated OCR sheet (keep all date cols + zeros).
+  if (_isSantokuClient(client)) {
+    const sanSheet = sheets.find(s => s && String(s.name || '') === '三徳 OCR')
+      || sheets.find(s => s && String(s.name || '').includes('三徳'))
+      || mainSheet;
+    const sanRows = sanSheet?.rows;
+    if (Array.isArray(sanRows) && sanRows.length > 1) {
+      const hdrIdx = (sanSheet.hasHeader && sanSheet.headerIdx >= 0) ? sanSheet.headerIdx : 0;
+      const hdr = (sanRows[hdrIdx] || []).map(c => String(c ?? ''));
+      const body = sanRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
+        .filter(r => r.some(v => String(v).trim()));
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
+    return null;
+  }
+
+  // グリーンワルド様: clone dedicated OCR sheet (keep blank ケース数/価格; always keep 発注日).
+  if (_isGreenwaldClient(client)) {
+    const gwSheet = sheets.find(s => s && String(s.name || '') === 'グリーンワルド OCR')
+      || sheets.find(s => s && String(s.name || '').includes('グリーンワルド'))
+      || mainSheet;
+    const gwRows = gwSheet?.rows;
+    if (Array.isArray(gwRows) && gwRows.length > 1) {
+      const hdrIdx = (gwSheet.hasHeader && gwSheet.headerIdx >= 0) ? gwSheet.headerIdx : 0;
+      let hdr = (gwRows[hdrIdx] || []).map(c => String(c ?? ''));
+      // Ensure 発注日 column exists even if a generic sheet was used as fallback.
+      if (!hdr.some(h => h.includes('発注日'))) {
+        hdr = ['発注日', ...hdr];
+      }
+      let body = gwRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => {
+          const cells = Array.isArray(r) ? r.map(c => String(c ?? '')) : [];
+          if (hdr[0] === '発注日' && !(gwRows[hdrIdx] || [])[0]?.toString().includes('発注日')) {
+            return ['', ...cells];
+          }
+          return cells;
+        })
+        .filter(r => r.some(v => String(v).trim()));
+      body = _fillOrderDateColumn(hdr, body, typeof _xlsResult !== 'undefined' ? _xlsResult : (typeof currentResult !== 'undefined' ? currentResult : null));
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
     return null;
   }
 
@@ -6625,9 +6978,19 @@ function _buildClientExtractedSheet(sheets, client) {
   const dateCol = isWald ? colNormsMap.findIndex(c => c.includes('納品日') || c.includes('日付')) : -1;
   let carriedDate = '';
 
+  // For columns like 発注日 that don't exist in the PDF, fill from OCR result.
+  // Never leave 発注日 blank for グリーンワルド様 when letterhead date is known.
+  const orderDate = _extractOrderDate(_xlsResult) || _extractOrderDate(typeof currentResult !== 'undefined' ? currentResult : null);
+  const orderDateColIdx = outHeader.findIndex(h => String(h).includes('発注日'));
+
   for (let ri = hdrIdx + 1; ri < rows.length; ri++) {
     const outRow = outIndices.map(ci => ci >= 0 ? String(rows[ri][ci] || '') : '');
     if (outRow.every(v => !v.trim())) continue;
+
+    // Fill 発注日 from OCR result when the column wasn't in the PDF / cell blank
+    if (orderDate && orderDateColIdx >= 0 && !String(outRow[orderDateColIdx] || '').trim()) {
+      outRow[orderDateColIdx] = orderDate;
+    }
 
     if (isWald && dateCol >= 0) {
       const dateCell = String(outRow[dateCol] || '').trim();
@@ -8298,6 +8661,12 @@ function renderResults(res, opts = {}) {
   const waldSheet = _isWaldClient(activeClient)
     ? customSheets.find(s => s && s.name === 'ワルドデリカ OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
+  const greenwaldSheet = _isGreenwaldClient(activeClient)
+    ? customSheets.find(s => s && s.name === 'グリーンワルド OCR' && Array.isArray(s.rows) && s.rows.length > 1)
+    : null;
+  const santokuSheet = _isSantokuClient(activeClient)
+    ? customSheets.find(s => s && s.name === '三徳 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
+    : null;
   const rosenSheet = _isRosenClient(activeClient)
     ? customSheets.find(s => s && s.name === 'ローゼン OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
@@ -8313,6 +8682,21 @@ function renderResults(res, opts = {}) {
     const wBody = waldSheet.rows.slice(wIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
       esc(waldSheet.name || 'ワルドデリカ'), wHeaders, wBody, true
+    );
+  } else if (greenwaldSheet) {
+    const gIdx = greenwaldSheet.headerIdx >= 0 ? greenwaldSheet.headerIdx : 0;
+    const gHeaders = (greenwaldSheet.rows[gIdx] || []).map(c => String(c ?? ''));
+    let gBody = greenwaldSheet.rows.slice(gIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    gBody = _fillOrderDateColumn(gHeaders, gBody, res);
+    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
+      esc(greenwaldSheet.name || 'グリーンワルド様'), gHeaders, gBody, true
+    );
+  } else if (santokuSheet) {
+    const sIdx = santokuSheet.headerIdx >= 0 ? santokuSheet.headerIdx : 0;
+    const sHeaders = (santokuSheet.rows[sIdx] || []).map(c => String(c ?? ''));
+    const sBody = santokuSheet.rows.slice(sIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
+      esc(santokuSheet.name || '三徳'), sHeaders, sBody, true
     );
   } else if (rosenSheet) {
     // Keep sparse blank day qty — do not shift cols via generic remapper.
@@ -8371,7 +8755,16 @@ function renderResults(res, opts = {}) {
       paddleExtracted.forEach(row => {
         Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); });
       });
-      const bodyRows2D = paddleExtracted.map(row => allKeys.map(k => row[k] || ''));
+      if (_isGreenwaldClient(activeClient) && !allKeys.some(k => String(k).includes('発注日'))) {
+        allKeys.unshift('発注日');
+      }
+      const orderDate = _isGreenwaldClient(activeClient) ? (_extractOrderDate(res) || '') : '';
+      const bodyRows2D = paddleExtracted.map(row => allKeys.map(k => {
+        if (k === '発注日' || String(k).includes('発注日')) {
+          return row[k] || orderDate || '';
+        }
+        return row[k] || '';
+      }));
       document.getElementById("tablesOutput").innerHTML =
         renderHtmlTableBlock('Table 1', allKeys, bodyRows2D, true);
     } else {
@@ -8398,7 +8791,11 @@ function renderResults(res, opts = {}) {
           Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); });
         });
         const headerCols = allKeys;
-        const bodyRows2D = backendExtracted.map(row => allKeys.map(k => row[k] || ''));
+        const orderDate = _extractOrderDate(res);
+        const bodyRows2D = backendExtracted.map(row => allKeys.map(k => {
+          if (k === '発注日' && !row[k] && orderDate) return orderDate;
+          return row[k] || '';
+        }));
         return renderHtmlTableBlock(caption, headerCols, bodyRows2D, true);
       }
 
@@ -8677,7 +9074,6 @@ function renderResults(res, opts = {}) {
       _clientOcrPanel.innerHTML = `
         <div class="client-ocr-header">
           <span class="client-ocr-name">${esc(activeClient.name_ja || activeClient.code || '')}</span>
-          <div class="client-ocr-cols">${_ocrCols.map(c => `<span class="client-col-chip">${esc(c)}</span>`).join('')}</div>
           <span class="client-ocr-count">${_ocrDataRows.length} 行抽出</span>
         </div>
         <div class="tbl-scroll"><table class="tbl-grid">${_thead}${_tbody}</table></div>
@@ -9594,439 +9990,4 @@ async function dbFetch(path, opts) {
     setupAuthControls();
   }
 })();
-
-// ============================================================
-// Saved JSON Viewer
-// ============================================================
-let _savedJsonJobs     = [];
-let _savedJsonLoaded   = false;
-let _savedJsonSelId    = null;
-let _savedJsonTab      = 'data'; // 'data' | 'json' | 'summary'
-
-function initSavedJsonView() {
-  const refreshBtn    = document.getElementById('savedJsonRefreshBtn');
-  const searchEl      = document.getElementById('savedJsonSearch');
-  const allExcelBtn   = document.getElementById('savedJsonAllExcelBtn');
-  if (refreshBtn && !refreshBtn._sjBound) {
-    refreshBtn._sjBound = true;
-    refreshBtn.addEventListener('click', () => {
-      _savedJsonLoaded = false;
-      _loadSavedJsonJobs();
-    });
-  }
-  if (searchEl && !searchEl._sjBound) {
-    searchEl._sjBound = true;
-    searchEl.addEventListener('input', () => _renderSavedJsonList(searchEl.value || ''));
-  }
-  if (allExcelBtn && !allExcelBtn._sjBound) {
-    allExcelBtn._sjBound = true;
-    allExcelBtn.addEventListener('click', async () => {
-      const q = document.getElementById('savedJsonSearch')?.value?.toLowerCase() || '';
-      const targetJobs = q
-        ? _savedJsonJobs.filter(j =>
-            (j.filename || '').toLowerCase().includes(q) ||
-            (j.client_name_ja || j.client_name || '').toLowerCase().includes(q))
-        : _savedJsonJobs;
-      const ids = (targetJobs.length ? targetJobs : _savedJsonJobs).map(j => j.job_id).filter(Boolean);
-      if (!ids.length) { showToast('エクスポートするデータがありません', true); return; }
-      allExcelBtn.disabled = true;
-      allExcelBtn.textContent = `⏳ 変換中 (${ids.length}件)…`;
-      try {
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 60000);
-        let r;
-        try {
-          r = await fetch(`${API_BASE}/api/ocr/export-batch`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ job_ids: ids }),
-            signal: ctrl.signal,
-          });
-        } finally { clearTimeout(tid); }
-        if (!r.ok) {
-          const err = await r.json().catch(() => ({}));
-          const msg = typeof err.detail === 'string' ? err.detail : `HTTP ${r.status}`;
-          throw new Error(msg);
-        }
-        const blob = await r.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        a.href = url;
-        a.download = `ocr_batch_${today}.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);
-        showToast(`${ids.length}件をExcelにエクスポートしました`);
-      } catch (e) {
-        const msg = e.name === 'AbortError' ? 'タイムアウト' : e.message;
-        showToast('全件Excel変換に失敗しました: ' + msg, true);
-      } finally {
-        allExcelBtn.disabled = false;
-        allExcelBtn.textContent = '📊 全件 Excel';
-      }
-    });
-  }
-  if (!_savedJsonLoaded) _loadSavedJsonJobs();
-}
-
-async function _loadSavedJsonJobs() {
-  const listEl  = document.getElementById('savedJsonList');
-  const countEl = document.getElementById('savedJsonCount');
-  if (!listEl) return;
-  listEl.innerHTML = '<div class="saved-json-placeholder">読み込み中…</div>';
-  try {
-    const ctrl = new AbortController();
-    const tid  = setTimeout(() => ctrl.abort(), 10000);
-    let r;
-    try {
-      r = await fetch(`${API_BASE}/api/db/jobs?limit=500`, { signal: ctrl.signal });
-    } finally {
-      clearTimeout(tid);
-    }
-    if (!r.ok) {
-      const detail = await r.json().catch(() => ({}));
-      throw new Error(detail.detail || `HTTP ${r.status}`);
-    }
-    _savedJsonJobs   = await r.json();
-    _savedJsonLoaded = true;
-    if (countEl) countEl.textContent = `${_savedJsonJobs.length} 件`;
-    _renderSavedJsonList(document.getElementById('savedJsonSearch')?.value || '');
-  } catch (err) {
-    if (countEl) countEl.textContent = '— 件';
-    const msg = err.name === 'AbortError' ? 'タイムアウト（MySQL未接続の可能性があります）' : esc(err.message);
-    listEl.innerHTML = `<div class="saved-json-placeholder" style="color:#dc2626">エラー: ${msg}</div>`;
-  }
-}
-
-function _renderSavedJsonList(query) {
-  const listEl = document.getElementById('savedJsonList');
-  if (!listEl) return;
-  const q = query.toLowerCase();
-  const rows = q
-    ? _savedJsonJobs.filter(j =>
-        (j.filename || '').toLowerCase().includes(q) ||
-        (j.client_name_ja || j.client_name || '').toLowerCase().includes(q))
-    : _savedJsonJobs;
-
-  if (!rows.length) {
-    listEl.innerHTML = '<div class="saved-json-placeholder">データがありません</div>';
-    return;
-  }
-
-  listEl.innerHTML = rows.map(j => {
-    const name   = esc(j.filename || j.job_id || '—');
-    const client = esc(j.client_name_ja || j.client_name || '—');
-    const dt     = esc((j.created_at || '').replace('T', ' ').substring(0, 16));
-    const isActive = j.job_id === _savedJsonSelId ? ' active' : '';
-    const statusColor = j.status === 'done' ? 'var(--success)' : j.status === 'error' ? '#dc2626' : 'var(--accent)';
-    return `<div class="saved-json-item${isActive}" data-job-id="${esc(j.job_id)}">
-      <div class="saved-json-item-name" title="${name}">${name}</div>
-      <div class="saved-json-item-meta">
-        <span class="saved-json-badge">${client}</span>
-        <span class="saved-json-date">${dt}</span>
-        <span style="margin-left:auto;font-size:11px;color:${statusColor}">${esc(j.status || '')}</span>
-      </div>
-    </div>`;
-  }).join('');
-
-  listEl.querySelectorAll('.saved-json-item').forEach(el => {
-    el.addEventListener('click', () => {
-      _savedJsonSelId = el.dataset.jobId;
-      listEl.querySelectorAll('.saved-json-item').forEach(i => i.classList.remove('active'));
-      el.classList.add('active');
-      _loadSavedJsonDetail(el.dataset.jobId);
-    });
-  });
-}
-
-async function _loadSavedJsonDetail(jobId) {
-  const viewerEl = document.getElementById('savedJsonViewer');
-  if (!viewerEl) return;
-  viewerEl.innerHTML = '<div class="saved-json-placeholder">読み込み中…</div>';
-  try {
-    const ctrl = new AbortController();
-    const tid  = setTimeout(() => ctrl.abort(), 10000);
-    let r;
-    try {
-      r = await fetch(`${API_BASE}/api/db/jobs/${encodeURIComponent(jobId)}`, { signal: ctrl.signal });
-    } finally {
-      clearTimeout(tid);
-    }
-    if (!r.ok) {
-      const detail = await r.json().catch(() => ({}));
-      throw new Error(detail.detail || `HTTP ${r.status}`);
-    }
-    const data = await r.json();
-    _renderSavedJsonDetail(viewerEl, data);
-  } catch (err) {
-    const msg = err.name === 'AbortError' ? 'タイムアウト' : esc(err.message);
-    viewerEl.innerHTML = `<div class="saved-json-placeholder" style="color:#dc2626">エラー: ${msg}</div>`;
-  }
-}
-
-// Extract displayable OCR data from a saved job result.
-// The API returns a DB row where `result_json` is a raw string containing
-// the full OCR output. This helper parses that string first, then walks the
-// priority chain: paddle_extracted_rows > client_extracted_rows > tables[].data
-// > db tables[].data_json > custom_sheets > fused_text.
-// Returns { type, cols, rows, tables, text, source } or null.
-function _extractSavedJobDisplayData(data) {
-  if (!data || typeof data !== 'object') return null;
-
-  // Parse result_json string into the full OCR result object
-  let parsed = data;
-  if (typeof data.result_json === 'string' && data.result_json.trim()) {
-    try {
-      const full = JSON.parse(data.result_json);
-      if (full && typeof full === 'object') parsed = full;
-    } catch (_) {}
-  }
-
-  // Priority 1: paddle_extracted_rows — bbox-aligned, best for image/PDF
-  const paddleRows = parsed.paddle_extracted_rows;
-  if (Array.isArray(paddleRows) && paddleRows.length > 0 && typeof paddleRows[0] === 'object') {
-    const cols = [];
-    paddleRows.forEach(row => { Object.keys(row).forEach(k => { if (!cols.includes(k)) cols.push(k); }); });
-    if (cols.length) {
-      return { type: 'table', cols, rows: paddleRows.map(r => cols.map(k => String(r[k] ?? ''))), source: 'PaddleOCR' };
-    }
-  }
-
-  // Priority 2: client_extracted_rows from Docling tables (inside result_json)
-  const rjTables = Array.isArray(parsed.tables) ? parsed.tables : [];
-  for (const tbl of rjTables) {
-    const exRows = tbl.client_extracted_rows;
-    if (Array.isArray(exRows) && exRows.length > 0 && typeof exRows[0] === 'object') {
-      const cols = Array.isArray(tbl.client_headers) && tbl.client_headers.length
-        ? [...tbl.client_headers] : Object.keys(exRows[0]);
-      return { type: 'table', cols, rows: exRows.map(r => cols.map(k => String(r[k] ?? ''))), source: 'Docling' };
-    }
-  }
-
-  // Priority 3: raw tables[].data inside result_json
-  const docTables = [];
-  for (const tbl of rjTables) {
-    const tData = tbl.data;
-    if (Array.isArray(tData) && tData.length > 0 && typeof tData[0] === 'object' && !Array.isArray(tData[0])) {
-      const cols = Object.keys(tData[0]);
-      if (cols.length) docTables.push({ cols, rows: tData.map(r => cols.map(k => String(r[k] ?? ''))), title: tbl.name || '' });
-    }
-  }
-  if (docTables.length) return { type: 'multi_table', tables: docTables, source: 'Docling' };
-
-  // Priority 4: DB tables (data.tables from /api/db/jobs/{id}) — each row has data_json
-  const dbTables = [];
-  for (const tbl of (Array.isArray(data.tables) ? data.tables : [])) {
-    let tData = tbl.data_json;
-    if (typeof tData === 'string') { try { tData = JSON.parse(tData); } catch (_) { tData = null; } }
-    if (Array.isArray(tData) && tData.length > 0 && typeof tData[0] === 'object' && !Array.isArray(tData[0])) {
-      const cols = Object.keys(tData[0]);
-      if (cols.length) dbTables.push({ cols, rows: tData.map(r => cols.map(k => String(r[k] ?? ''))), title: tbl.caption || '' });
-    }
-  }
-  if (dbTables.length) return { type: 'multi_table', tables: dbTables, source: 'Docling' };
-
-  // Priority 5: custom_sheets (Excel input, inside result_json)
-  const customSheets = Array.isArray(parsed.custom_sheets) ? parsed.custom_sheets : [];
-  const dataSheets = customSheets.filter(s => s.name !== 'Full Text' && Array.isArray(s.rows) && s.rows.length > 1);
-  if (dataSheets.length) {
-    const sheetTables = dataSheets.map(s => {
-      const hdrIdx = typeof s.headerIdx === 'number' ? s.headerIdx : 0;
-      const cols = (s.rows[hdrIdx] || []).map(c => String(c ?? ''));
-      const bodyRows = s.rows.slice(hdrIdx + 1).map(r => r.map(v => String(v ?? '')));
-      return { cols, rows: bodyRows, title: s.name || '' };
-    });
-    return { type: 'multi_table', tables: sheetTables, source: 'Excel' };
-  }
-
-  // Priority 6: raw PaddleOCR lines — {text, confidence} per detected text region
-  const paddleLines = parsed.paddle && Array.isArray(parsed.paddle.lines) ? parsed.paddle.lines : [];
-  if (paddleLines.length > 0) {
-    const cols = ['テキスト', '信頼度'];
-    const rows = paddleLines.map(l => [String(l.text ?? ''), l.confidence != null ? (l.confidence * 100).toFixed(1) + '%' : '—']);
-    return { type: 'table', cols, rows, source: 'PaddleOCR (生テキスト)' };
-  }
-
-  // Priority 7: fused_text — top-level DB column or inside result_json
-  const text = data.fused_text || parsed.fused_text || data.text || parsed.text;
-  if (text && String(text).trim()) return { type: 'text', text: String(text), source: 'OCR テキスト' };
-
-  return null;
-}
-
-// Build TSV string from extracted display data (for clipboard copy).
-function _extractedDataToTsv(extracted) {
-  if (!extracted) return null;
-  if (extracted.type === 'text') return extracted.text;
-  const src = extracted.type === 'table' ? [extracted] : (extracted.tables || []);
-  return src.map(t => [
-    t.cols.join('\t'),
-    ...t.rows.map(r => r.join('\t'))
-  ].join('\n')).join('\n\n');
-}
-
-function _renderSavedJsonDetail(viewerEl, data) {
-  const filename = esc(data.filename || data.job_id || '');
-  const json     = JSON.stringify(data, null, 2);
-
-  // Metadata summary (scalar top-level fields only, excluding technical internals)
-  const SKIP_META = new Set(['job_id','engine_requested','client_id','status','primary_engine',
-    'confidence_avg','processing_time_s','error_message','raw_json','result_json','fused_text',
-    'text','markdown','paddle_extracted_rows','tables','custom_sheets','engines','client','client_ocr','paddle']);
-  const summaryRows = Object.entries(data)
-    .filter(([k, v]) => !SKIP_META.has(k) && v !== null && v !== undefined && typeof v !== 'object')
-    .map(([k, v]) => `<tr><td style="color:var(--text-muted);white-space:nowrap">${esc(k)}</td><td>${esc(String(v))}</td></tr>`)
-    .join('');
-
-  // Extract displayable OCR data once; reused by tab renderer and copy button
-  const extractedData = _extractSavedJobDisplayData(data);
-
-  const jobId = data.job_id || '';
-  const baseName = filename.replace(/\.[^.]+$/, '') || jobId;
-
-  // Ensure default tab is valid; if previously on 'table' (old name) fall back to 'data'
-  if (_savedJsonTab === 'table') _savedJsonTab = 'data';
-
-  const _srcLabel = extractedData ? `<span class="saved-json-src-label">${esc(extractedData.source)}</span>` : '';
-  viewerEl.innerHTML = `
-    <div class="saved-json-viewer-header">
-      <span class="saved-json-viewer-title" title="${filename}">${filename}</span>
-      <button class="btn-sm" id="savedJsonExcelBtn" title="Excelファイルとしてダウンロード" style="color:#1a7641;border-color:#1a7641">📊 Excel</button>
-      <button class="btn-sm" id="savedJsonCopyBtn" title="表データをTSVでコピー（Excelに貼り付け可能）">📋 コピー</button>
-      <a class="btn-sm" id="savedJsonDlBtn" title="JSONをダウンロード" download="${baseName}_result.json">⬇ DL</a>
-    </div>
-    <div class="saved-json-viewer-tabs">
-      <button class="saved-json-tab${_savedJsonTab === 'data' ? ' active' : ''}" data-tab="data">📊 データ</button>
-      <button class="saved-json-tab${_savedJsonTab === 'json' ? ' active' : ''}" data-tab="json">📄 JSON</button>
-      <button class="saved-json-tab${_savedJsonTab === 'summary' ? ' active' : ''}" data-tab="summary">📋 サマリー</button>
-    </div>
-    <div id="savedJsonTabContent" style="flex:1;overflow:auto;display:flex;flex-direction:column"></div>
-  `;
-
-  const copyBtn = viewerEl.querySelector('#savedJsonCopyBtn');
-  if (copyBtn) {
-    copyBtn.addEventListener('click', () => {
-      const tsv = _extractedDataToTsv(extractedData);
-      const textToCopy = tsv || json;
-      const msg = tsv && extractedData.type !== 'text' ? '表データをコピーしました (TSV)' : 'JSONをコピーしました';
-      navigator.clipboard.writeText(textToCopy).then(() => showToast(msg)).catch(() => {});
-    });
-  }
-
-  const dlBtn = viewerEl.querySelector('#savedJsonDlBtn');
-  if (dlBtn) {
-    const blob = new Blob([json], { type: 'application/json' });
-    dlBtn.href = URL.createObjectURL(blob);
-  }
-
-  const excelBtn = viewerEl.querySelector('#savedJsonExcelBtn');
-  if (excelBtn && jobId) {
-    excelBtn.addEventListener('click', async () => {
-      excelBtn.disabled = true;
-      excelBtn.textContent = '⏳ 変換中…';
-      try {
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 30000);
-        let r;
-        try {
-          r = await fetch(`${API_BASE}/api/ocr/export/${encodeURIComponent(jobId)}?format=xlsx`, { signal: ctrl.signal });
-        } finally {
-          clearTimeout(tid);
-        }
-        if (!r.ok) {
-          const err = await r.json().catch(() => ({}));
-          const detail = err.detail;
-          const msg = typeof detail === 'string' ? detail
-            : Array.isArray(detail) ? detail.map(d => d.msg || JSON.stringify(d)).join(', ')
-            : detail ? JSON.stringify(detail) : `HTTP ${r.status}`;
-          throw new Error(msg);
-        }
-        const blob = await r.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${baseName}_result.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);
-        showToast('Excelファイルをダウンロードしました');
-      } catch (e) {
-        const msg = e.name === 'AbortError' ? 'タイムアウト' : e.message;
-        showToast('Excel変換に失敗しました: ' + msg, true);
-      } finally {
-        excelBtn.disabled = false;
-        excelBtn.textContent = '📊 Excel';
-      }
-    });
-  } else if (excelBtn) {
-    excelBtn.disabled = true;
-    excelBtn.title = 'ジョブIDが不明';
-  }
-
-  viewerEl.querySelectorAll('.saved-json-tab').forEach(tab => {
-    tab.addEventListener('click', () => {
-      _savedJsonTab = tab.dataset.tab;
-      viewerEl.querySelectorAll('.saved-json-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === _savedJsonTab));
-      _renderSavedJsonTabContent(viewerEl, json, summaryRows, extractedData);
-    });
-  });
-
-  _renderSavedJsonTabContent(viewerEl, json, summaryRows, extractedData);
-}
-
-function _renderSavedJsonTabContent(viewerEl, json, summaryRows, extractedData) {
-  const content = viewerEl.querySelector('#savedJsonTabContent');
-  if (!content) return;
-
-  if (_savedJsonTab === 'json') {
-    content.innerHTML = `<div class="saved-json-code-wrap"><pre class="saved-json-code">${esc(json)}</pre></div>`;
-    return;
-  }
-
-  if (_savedJsonTab === 'summary') {
-    content.innerHTML = `<div class="saved-json-table-wrap"><table class="saved-json-table">
-      <thead><tr><th>フィールド</th><th>値</th></tr></thead>
-      <tbody>${summaryRows || '<tr><td colspan="2" style="text-align:center;color:var(--text-muted)">表示できるメタデータがありません</td></tr>'}</tbody>
-    </table></div>`;
-    return;
-  }
-
-  // ── 📊 データ tab: show extracted OCR rows ──────────────────────
-  if (!extractedData) {
-    content.innerHTML = `<div class="saved-json-empty-data">
-      <div class="saved-json-empty-icon">📄</div>
-      <div>抽出されたデータがありません</div>
-      <div class="saved-json-empty-hint">📄 JSON タブで生データを確認できます</div>
-    </div>`;
-    return;
-  }
-
-  if (extractedData.type === 'text') {
-    content.innerHTML = `<div class="saved-json-data-wrap">
-      <div class="saved-json-src-row"><span class="saved-json-src-label">ソース: ${esc(extractedData.source)}</span></div>
-      <pre class="saved-json-code" style="margin:0;border-radius:0;border-left:none;border-right:none">${esc(extractedData.text)}</pre>
-    </div>`;
-    return;
-  }
-
-  const renderOneTable = (t, index) => {
-    if (!t.cols.length && !t.rows.length) return '';
-    const titleBar = t.title ? `<div class="saved-json-sheet-label">${esc(t.title)}</div>` : '';
-    const thead = `<thead><tr>${t.cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>`;
-    const tbody = `<tbody>${t.rows.map((r, ri) =>
-      `<tr class="${ri % 2 === 1 ? 'tbl-alt' : ''}">${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`
-    ).join('')}</tbody>`;
-    const info = `<div class="saved-json-data-info">${t.rows.length} 行 × ${t.cols.length} 列</div>`;
-    return `${titleBar}<div class="tbl-scroll"><table class="tbl-grid">${thead}${tbody}</table></div>${info}`;
-  };
-
-  const sources = extractedData.type === 'table' ? [extractedData] : (extractedData.tables || []);
-  const srcLabel = `<div class="saved-json-src-row"><span class="saved-json-src-label">ソース: ${esc(extractedData.source)}</span></div>`;
-  const tableHtml = sources.map((t, i) =>
-    (i > 0 ? '<hr class="saved-json-sheet-sep">' : '') + renderOneTable(t, i)
-  ).join('');
-
-  content.innerHTML = `<div class="saved-json-data-wrap">${srcLabel}${tableHtml}</div>`;
-}
 

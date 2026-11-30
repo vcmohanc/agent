@@ -80,7 +80,7 @@ def test_fusui_not_applied_to_other_clients():
     }
     eng._attach_fusui_sheet(output, {"code": "haibukiya", "name_ja": "灰吹屋"})
     assert "fusui_extracted_rows" not in output
-    eng._attach_client_specific_sheets(output, {"code": "wald_delica"})
+    eng._attach_client_specific_sheets(output, {"code": "worlddelica"})
     assert "fusui_extracted_rows" not in output
     print("test_fusui_not_applied_to_other_clients: PASSED")
 

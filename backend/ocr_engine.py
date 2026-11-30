@@ -53,23 +53,31 @@ def _check_gpu() -> bool:
 # 1. PaddleOCR engine
 # ---------------------------------------------------------------------------
 _paddle_ocr       = None
+_paddle_ocr_failed = False
 _paddle_structure = None
 
 
 def _get_paddle(lang: str = "japan"):
-    global _paddle_ocr
-    if _paddle_ocr is None:
-        with _model_init_lock:
-            if _paddle_ocr is None:
-                try:
-                    from paddleocr import PaddleOCR
-                    _paddle_ocr = PaddleOCR(
-                        lang=lang,
-                        use_angle_cls=True,
-                    )
-                    logger.info("PaddleOCR engine ready (lang=%s)", lang)
-                except (Exception, SystemExit) as exc:
-                    logger.error("PaddleOCR load failed: %s", exc)
+    global _paddle_ocr, _paddle_ocr_failed
+    if _paddle_ocr is not None:
+        return _paddle_ocr
+    if _paddle_ocr_failed:
+        return None
+    with _model_init_lock:
+        if _paddle_ocr is not None:
+            return _paddle_ocr
+        if _paddle_ocr_failed:
+            return None
+        try:
+            from paddleocr import PaddleOCR
+            _paddle_ocr = PaddleOCR(
+                lang=lang,
+                use_angle_cls=True,
+            )
+            logger.info("PaddleOCR engine ready (lang=%s)", lang)
+        except (Exception, SystemExit) as exc:
+            _paddle_ocr_failed = True
+            logger.error("PaddleOCR load failed: %s", exc)
     return _paddle_ocr
 
 
@@ -1319,6 +1327,1470 @@ def _attach_fusui_sheet(output: dict, client_data: Optional[dict]) -> None:
     ]
 
 
+# グリーンワルド様 order sheet — 商品名|規格|入数|ケース数|価格（CS）|合計
+_GREENWALD_HEADERS = ["発注日", "商品名", "規格", "入数", "ケース数", "価格（CS）", "合計"]
+_GREENWALD_ORDER_DATE_RE = re.compile(
+    r"発注日\s*[:：]?\s*(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}\s*[/／月]\s*\d{1,2}\s*日?)",
+    re.DOTALL,
+)
+_GREENWALD_DATE_TOKEN_RE = re.compile(
+    r"(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}\s*[/／月]\s*\d{1,2}\s*日?)"
+)
+_GREENWALD_FOOTER_RE = re.compile(r"合計|税別|税込|^計$|いつも|お手数|お願い|担当|検品|伝票|確認欄")
+
+
+def _is_greenwald_client(client_data: Optional[dict]) -> bool:
+    return _client_profile(client_data) == "greenwald"
+
+
+def _should_extract_greenwald(client_data: Optional[dict], text: str) -> bool:
+    """Run for greenwald only when selected; unassigned scans use form heuristics."""
+    if _client_code(client_data):
+        return _is_greenwald_client(client_data)
+    t = text or ""
+    tl = t.lower()
+    if any(k in t for k in ("グリーンワルド", "グリーンワールド")) or "g-world" in tl or "greenwald" in tl:
+        return True
+    return "ケース数" in t and ("価格" in t) and ("商品名" in t) and ("入数" in t)
+
+
+def _greenwald_compact(text: str) -> str:
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    return re.sub(r"[\s\u3000]+", "", raw)
+
+
+def _greenwald_header_role(text: str) -> str:
+    c = _greenwald_compact(text)
+    if not c:
+        return ""
+    if "商品名" in c or c in ("商品", "品名"):
+        return "name"
+    if "規格" in c:
+        return "spec"
+    if c == "入数" or c.endswith("入数"):
+        return "irisu"
+    if "ケース" in c:
+        return "cases"
+    if "価格" in c or "CS" in c.upper() or "ＣＳ" in text:
+        return "price"
+    if c == "合計" or c.endswith("合計"):
+        return "total"
+    return ""
+
+
+def _greenwald_normalize_date(text: str) -> str:
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    m = _GREENWALD_DATE_TOKEN_RE.search(raw)
+    if not m:
+        return ""
+    return re.sub(r"\s+", "", m.group(1))
+
+
+def _greenwald_order_date(text: str) -> str:
+    """Parse 発注日 from letterhead text. Never confuse with 店着予定日."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    # Prefer the date that follows the 発注日 label (may be on the next OCR line).
+    m = _GREENWALD_ORDER_DATE_RE.search(raw)
+    if m:
+        return re.sub(r"\s+", "", m.group(1))
+    # Split lines: label on one line, date on the next.
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw) if ln.strip()]
+    for i, ln in enumerate(lines):
+        if "発注日" not in ln or "店着" in ln:
+            continue
+        direct = _greenwald_normalize_date(ln)
+        if direct:
+            return direct
+        if i + 1 < len(lines):
+            nxt = _greenwald_normalize_date(lines[i + 1])
+            if nxt:
+                return nxt
+    return ""
+
+
+def _greenwald_order_date_from_items(items: list) -> str:
+    """Spatial fallback: date token nearest to the 発注日 label (not 店着予定日)."""
+    labels = [it for it in items if "発注日" in _greenwald_compact(it["text"]) and "店着" not in it["text"]]
+    if not labels:
+        return ""
+    label = min(labels, key=lambda it: it["y"])
+    best = ""
+    best_score = 1e18
+    for it in items:
+        if it is label:
+            continue
+        if "店着" in it["text"]:
+            continue
+        date = _greenwald_normalize_date(it["text"])
+        if not date:
+            continue
+        # Prefer same band / to the right of the label.
+        dy = abs(it["y"] - label["y"])
+        dx = max(0.0, it["xc"] - label["xc"])
+        if dy > 40 and dx > 200:
+            continue
+        score = dy * 3.0 + dx * 0.05
+        if score < best_score:
+            best_score = score
+            best = date
+    return best
+
+
+def _greenwald_is_product_name(text: str) -> bool:
+    c = _greenwald_compact(text)
+    if not c or len(c) < 2:
+        return False
+    if _GREENWALD_FOOTER_RE.search(c):
+        return False
+    if _greenwald_header_role(text):
+        return False
+    return bool(re.search(r"[ぁ-んァ-ン一-龯]", c))
+
+
+def _greenwald_assign_role(xc: float, anchors: dict) -> str:
+    """Nearest printed column by header X center."""
+    if not anchors:
+        return ""
+    best_role, best_dist = "", 1e18
+    for role, ax in anchors.items():
+        dist = abs(xc - ax)
+        if dist < best_dist:
+            best_role, best_dist = role, dist
+    return best_role
+
+
+def _extract_greenwald_rows(lines: list, fused_text: str = "") -> Optional[dict]:
+    """Dynamic column OCR for グリーンワルド様 発注書."""
+    items = _hai_items(lines)
+    if len(items) < 6:
+        return None
+
+    # 発注日 is letterhead-only on this form — always capture it; never drop the column.
+    order_date = _greenwald_order_date(fused_text)
+    if not order_date:
+        joined = "\n".join(it["text"] for it in items[:60])
+        order_date = _greenwald_order_date(joined)
+    if not order_date:
+        order_date = _greenwald_order_date_from_items(items)
+
+    # Locate header row: need 商品名 + at least two other column labels nearby.
+    header_candidates = []
+    for it in items:
+        role = _greenwald_header_role(it["text"])
+        if role:
+            header_candidates.append((it, role))
+    if not any(r == "name" for _, r in header_candidates):
+        return None
+
+    # Prefer the densest band of header labels (same Y cluster).
+    header_candidates.sort(key=lambda pair: pair[0]["y"])
+    best_band: list = []
+    for i, (it, role) in enumerate(header_candidates):
+        band = [(it, role)]
+        for jt, jrole in header_candidates[i + 1:]:
+            if abs(jt["y"] - it["y"]) <= 18:
+                band.append((jt, jrole))
+            else:
+                break
+        roles = {r for _, r in band}
+        if "name" in roles and len(roles) >= 3 and len(band) > len(best_band):
+            best_band = band
+    if not best_band:
+        return None
+
+    header_y = sum(it["y"] for it, _ in best_band) / len(best_band)
+    anchors: dict = {}
+    for it, role in best_band:
+        # Keep leftmost label when duplicates appear.
+        if role not in anchors or it["xc"] < anchors[role]:
+            anchors[role] = it["xc"]
+    if "name" not in anchors:
+        return None
+
+    # Rows are packed ~8px apart — do not Y-cluster. Seed each row from the
+    # 商品名 column, then attach other cells to the nearest name seed.
+    body_items = [it for it in items if it["y"] > header_y + 4]
+    name_seeds = [
+        it for it in body_items
+        if _greenwald_assign_role(it["xc"], anchors) == "name"
+        and _greenwald_is_product_name(it["text"])
+    ]
+    name_seeds.sort(key=lambda it: (it["y"], it["xc"]))
+    # Merge fragmented name tokens on the same printed line (e.g. 有機 + かぼす).
+    seed_groups: list = []
+    for it in name_seeds:
+        if seed_groups and abs(it["y"] - seed_groups[-1][0]["y"]) <= 5:
+            seed_groups[-1].append(it)
+        else:
+            seed_groups.append([it])
+    if not seed_groups:
+        return None
+
+    def _nearest_group(y: float) -> int:
+        best_i, best_d = 0, 1e18
+        for i, group in enumerate(seed_groups):
+            gy = sum(s["y"] for s in group) / len(group)
+            d = abs(y - gy)
+            if d < best_d:
+                best_i, best_d = i, d
+        return best_i
+
+    rows_raw = [list(group) for group in seed_groups]
+    seed_ids = {id(it) for group in seed_groups for it in group}
+    seed_ys = [sum(s["y"] for s in g) / len(g) for g in seed_groups]
+    # Half-gap to neighbors (or 14px) — keeps footer 計/2 off the last product.
+    max_dy = []
+    for i, gy in enumerate(seed_ys):
+        gaps = []
+        if i > 0:
+            gaps.append(abs(gy - seed_ys[i - 1]) / 2.0)
+        if i + 1 < len(seed_ys):
+            gaps.append(abs(seed_ys[i + 1] - gy) / 2.0)
+        max_dy.append(min(gaps) if gaps else 14.0)
+        max_dy[-1] = max(6.0, min(14.0, max_dy[-1]))
+    for it in body_items:
+        if id(it) in seed_ids:
+            continue
+        gi = _nearest_group(it["y"])
+        if abs(it["y"] - seed_ys[gi]) > max_dy[gi]:
+            continue
+        rows_raw[gi].append(it)
+
+    sheet_rows = [list(_GREENWALD_HEADERS)]
+    for row in rows_raw:
+        buckets = {k: [] for k in ("name", "spec", "irisu", "cases", "price", "total")}
+        for it in sorted(row, key=lambda item: item["xc"]):
+            role = _greenwald_assign_role(it["xc"], anchors)
+            if role in buckets:
+                buckets[role].append(it["text"].strip())
+        name = re.sub(r"\s+", " ", " ".join(buckets["name"])).strip()
+        name = re.sub(r"(?<=[ぁ-んァ-ン一-龯])\s+(?=[ぁ-んァ-ン一-龯0-9])", "", name)
+        if not _greenwald_is_product_name(name):
+            continue
+        spec = _greenwald_compact("".join(buckets["spec"]))
+        irisu = _greenwald_compact("".join(buckets["irisu"]))
+        cases = _greenwald_compact("".join(buckets["cases"]))
+        price = _greenwald_compact("".join(buckets["price"]))
+        total = _greenwald_compact("".join(buckets["total"]))
+        # Keep blank case/price cells — order lines often leave them empty.
+        # 発注日 is required on every product row when letterhead date was found.
+        sheet_rows.append([order_date, name, spec, irisu, cases, price, total])
+
+    if len(sheet_rows) <= 1:
+        return None
+    # Final guarantee: if we resolved 発注日 late, stamp every data row.
+    if order_date:
+        for row in sheet_rows[1:]:
+            if not row[0]:
+                row[0] = order_date
+    logger.info(
+        "グリーンワルド OCR: extracted %d data rows (発注日=%s)",
+        len(sheet_rows) - 1,
+        order_date or "(missing)",
+    )
+    return {
+        "name": "グリーンワルド OCR",
+        "rows": sheet_rows,
+        "hasHeader": True,
+        "headerIdx": 0,
+    }
+
+
+def _attach_greenwald_sheet(output: dict, client_data: Optional[dict]) -> None:
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+    if not _should_extract_greenwald(client_data, text):
+        return
+    lines = (output.get("paddle") or {}).get("lines") or []
+    sheet = _extract_greenwald_rows(lines, text)
+    if not sheet:
+        return
+    output.setdefault("custom_sheets", []).insert(0, sheet)
+    headers = sheet["rows"][0]
+    output["greenwald_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in sheet["rows"][1:]
+    ]
+
+
+# 三徳: 商品名 | 産地 | 規格 | MM/DD…(OCR week) | 総計 — keep every header & cell (incl. 0).
+# Date columns follow the document week (e.g. 09/28|09/29|10/01|10/02) — never invent
+# a fixed 7-day pad and never use weekday-name headings.
+_SAN_FIXED = ["商品名", "産地", "規格"]
+_SAN_NOISE_RE = re.compile(
+    r"いつもお世話|宜しくお願い|よろしくお願い|㈱\s*三徳|株式会社三徳|\(株\)\s*三徳|"
+    r"^発注書$|御中|中小原|ベジコープ\s*御中|発注書です|の発注書"
+)
+_SAN_PRODUCT_RE = re.compile(
+    r"ベジコープ|リーフ|レタス|菜|ねぎ|葱|ほうれん草|ハーブ|サニー|グリーン"
+)
+_SAN_SPEC_RE = re.compile(
+    r"(\d+\s*[gGｇＧｋＫkK]?[gGｇＧ]?|\d+\s*本|\d+\s*袋|[SMLＸXL]{1,3}|[０-９]+[ｇＧ])$"
+)
+_SAN_ORIGIN_HINT_RE = re.compile(
+    r"(千葉|茨城|群馬|長野|栃木|埼玉|静岡|神奈川|東京|北海道|青森|岩手|宮城|福島|"
+    r"新潟|山梨|愛知|大阪|兵庫|京都|福岡|熊本|鹿児島|沖縄)"
+)
+# DeepSeek/PPStructure HTML leaks & OCR misreads of 総計 / header glyphs.
+_SAN_JUNK_CELL_RE = re.compile(
+    r"^(?:th|td|tr|thead|tbody|#|＃|\$\+?|＄\+?|\$\s*\+|＄\s*＋|\+\s*\$)$",
+    re.IGNORECASE,
+)
+_SAN_TOTAL_ALIAS_RE = re.compile(
+    r"^(?:総計|合計|計|\$\+?|＄\+?|\$\s*\+|＄\s*＋)$"
+)
+
+
+def _is_santoku_client(client_data: Optional[dict]) -> bool:
+    """True for code=santoku only — not 千葉_群馬 / chiba santoku / others."""
+    return _client_profile(client_data) == "santoku"
+
+
+def _should_extract_santoku(client_data: Optional[dict], text: str) -> bool:
+    if _client_code(client_data):
+        return _is_santoku_client(client_data)
+    # Unassigned scan fallback: require 三徳 glyph, not the english code.
+    return "三徳" in (text or "")
+
+
+def _san_date_label(text: str) -> str:
+    """MM/DD zero-padded date header for 三徳 (sample uses 11/02 … 11/08)."""
+    labels = _san_all_date_labels(text)
+    return labels[0] if labels else ""
+
+
+def _san_all_date_labels(text: str) -> list:
+    """Every MM/DD in text — never keep two dates stacked in one label."""
+    compact = _hai_compact(text)
+    if not compact:
+        return []
+    # Strip weekday wrappers so 09/21(月) still matches.
+    compact = re.sub(r"[（(][月火水木金土日]曜?[）)]", "", compact)
+    out: list = []
+    for match in _HAI_DATE_RE.finditer(compact):
+        month, day = int(match.group(1)), int(match.group(2))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            # Reject obvious specs like 200/5 (rare); month must be calendar-ish.
+            out.append(f"{month:02d}/{day:02d}")
+    # OCR glitch "111/14" — engine skips leading digit; recover via digit+MM/DD.
+    if not out:
+        for match in re.finditer(r"\d(\d{1,2})\s*[/／月]\s*(\d{1,2})", compact):
+            month, day = int(match.group(1)), int(match.group(2))
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                out.append(f"{month:02d}/{day:02d}")
+    if out:
+        return out
+    # Packed month+day fallback (e.g. 1102) only when whole cell is date-like.
+    raw = _hai_date_label(text)
+    if raw:
+        try:
+            month_s, day_s = raw.split("/", 1)
+            return [f"{int(month_s):02d}/{int(day_s):02d}"]
+        except Exception:
+            return [raw]
+    return []
+
+
+def _san_add_days(mmdd: str, n: int) -> str:
+    try:
+        import datetime as _dt
+        month_s, day_s = mmdd.split("/", 1)
+        # Month/day labels are year-agnostic; 2024 is leap-safe for Feb 29.
+        base = _dt.date(2024, int(month_s), int(day_s))
+        nxt = base + _dt.timedelta(days=n)
+        return f"{nxt.month:02d}/{nxt.day:02d}"
+    except Exception:
+        return mmdd
+
+
+def _san_unique_week_dates(dates: list) -> list:
+    """Unique MM/DD labels from OCR week order — one date per column, no pad/stack."""
+    cleaned: list = []
+    seen = set()
+    for d in dates:
+        for lab in _san_all_date_labels(str(d)):
+            if lab not in seen:
+                seen.add(lab)
+                cleaned.append(lab)
+        # Already-normalized MM/DD with leading zeros may fail finditer edge cases.
+        s = str(d or "").strip()
+        if re.fullmatch(r"\d{1,2}/\d{1,2}", s):
+            try:
+                mo, da = s.split("/", 1)
+                lab = f"{int(mo):02d}/{int(da):02d}"
+                if lab not in seen:
+                    seen.add(lab)
+                    cleaned.append(lab)
+            except Exception:
+                pass
+    return cleaned
+
+
+# Back-compat alias used by older tests / callers.
+def _san_pad_week_dates(dates: list, target: int = 0) -> list:
+    """Return OCR-week MM/DD labels. `target` ignored (no forced pad)."""
+    return _san_unique_week_dates(dates)
+
+
+def _san_is_noise_row(cells: list) -> bool:
+    parts = [str(c or "").strip() for c in (cells or [])]
+    blob = _hai_compact("".join(parts))
+    if not blob:
+        return True
+    if _SAN_NOISE_RE.search(blob):
+        return True
+    if any(tok in blob for tok in ("お願い", "お世話", "致します", "いたします")):
+        return True
+    name = parts[0] if parts else ""
+    # Letterhead week range: "11/9~" / OCR "11ノ9~ベジコープ"
+    if re.search(r"\d{1,2}\s*[/／ノｎn]\s*\d{1,2}\s*[〜～~－-]", name):
+        return True
+    if re.search(r"20\d{2}[/\\-年]\d{1,2}", name):
+        return True
+    if re.search(r"ベジコープ\s*$", name) and any(
+        re.search(r"20\d{2}", str(c or "")) for c in parts[1:3]
+    ):
+        return True
+    origin = parts[1] if len(parts) > 1 else ""
+    if re.fullmatch(r"20\d{2}[/\\-]\d{1,2}[/\\-]\d{1,2}", re.sub(r"\s+", "", origin or "")):
+        return True
+    if re.search(r"(株\)|㈱|\(株\))", blob) and re.search(r"御中|三徳", blob) and not _SAN_PRODUCT_RE.search(blob):
+        return True
+    return False
+
+
+def _san_is_product_row(name: str, origin: str, spec: str, qtys: list) -> bool:
+    """Keep only product lines — drop greetings / address / signature."""
+    name, origin, spec = str(name or "").strip(), str(origin or "").strip(), str(spec or "").strip()
+    if _san_is_noise_row([name, origin, spec]):
+        return False
+    blob = _hai_compact(name + origin + spec)
+    if not blob:
+        return False
+    if _SAN_PRODUCT_RE.search(blob):
+        return True
+    if name and origin and _SAN_ORIGIN_HINT_RE.search(origin) and not re.fullmatch(r"\d+", name):
+        return True
+    if name and any(re.fullmatch(r"\d+", str(q or "")) and str(q) != "0" for q in (qtys or [])):
+        return True
+    return False
+
+
+def _san_split_left_fields(name: str, origin: str, spec: str) -> tuple:
+    """Unmerge 産地+規格 / shifted OCR into 商品名|産地|規格."""
+    name, origin, spec = (str(name or "").strip(), str(origin or "").strip(), str(spec or "").strip())
+
+    def _pull_spec(text: str) -> tuple:
+        t = text.strip()
+        m = re.search(
+            r"(.+?)[\s　]+((?:[０-９0-9]+\s*[gGｇＧｋＫkKgG]*[gGｇＧ]?|[SMLＸXLx]{1,3}|[０-９0-9]+本|[０-９0-9]+袋))$",
+            t,
+        )
+        if m:
+            return m.group(1).strip(), m.group(2).strip()
+        return t, ""
+
+    # 産地 cell holds "千葉・茨城 200g" and 規格 empty/qty.
+    if origin and not re.search(r"^\d+$", origin) and (not spec or re.fullmatch(r"\d+", spec)):
+        o2, s2 = _pull_spec(origin)
+        if s2:
+            origin, spec = o2, s2 if not re.fullmatch(r"\d+", spec or "") else s2
+
+    # 商品名 empty, 産地 looks like product brand line left-shifted.
+    if not name and origin and "ベジコープ" in origin:
+        # "ベジコープ …" belongs in 商品名; leftover origin/spec may follow.
+        parts = re.split(r"[\s　]+", origin, maxsplit=1)
+        name = parts[0] if len(parts) == 1 else origin
+        # If whole origin was product, clear origin for later.
+        if _SAN_ORIGIN_HINT_RE.search(origin) and "ベジコープ" in origin:
+            # e.g. unlikely mix; keep as name.
+            name, origin = origin, ""
+        elif not _SAN_ORIGIN_HINT_RE.search(origin):
+            name, origin = origin, ""
+
+    # 商品名 is an origin prefecture and real name missing → shift right.
+    if name and not origin and _SAN_ORIGIN_HINT_RE.search(name) and "ベジコープ" not in name and len(name) <= 12:
+        origin, name = name, ""
+
+    # Spec landed in 産地 ("40g") and 商品名 is a prefecture fragment.
+    if origin and _SAN_SPEC_RE.search(_hai_compact(origin)) and not spec:
+        if name and _SAN_ORIGIN_HINT_RE.search(name):
+            origin, spec = name, origin
+            name = ""
+        else:
+            spec, origin = origin, ""
+
+    return name, origin, spec
+
+
+def _san_expand_qty_cells(raw_qtys: list, n_dates: int) -> list:
+    """Split '2 1' style merges across date columns when OCR collapsed days."""
+    tokens: list = []
+    for q in raw_qtys:
+        parts = re.findall(r"\d+", str(q or ""))
+        if parts:
+            tokens.extend(parts)
+        else:
+            tokens.append("")
+    # If we already have one token per date, trim/pad.
+    if len(tokens) == n_dates:
+        return [t if t != "" else "0" for t in tokens]
+    if len([t for t in tokens if t != ""]) <= n_dates:
+        out = []
+        for t in tokens:
+            if len(out) >= n_dates:
+                break
+            out.append(t if t != "" else "0")
+        while len(out) < n_dates:
+            out.append("0")
+        return out
+    # Too many tokens — keep first n_dates.
+    return [(tokens[i] if i < len(tokens) and tokens[i] != "" else "0") for i in range(n_dates)]
+
+
+def _san_join_cjk_fragments(text: str) -> str:
+    """Rejoin PDF-table splits like 'ベビ ーリ ーフ' / '２００ ｇ'."""
+    s = re.sub(r"\s*([ーｰ])\s*", r"\1", text)
+    s = re.sub(
+        r"(?<=[ぁ-んァ-ン一-龯0-9０-９])\s+(?=[ぁ-んァ-ン一-龯0-9０-９ｇＧgGkKＬ])",
+        "",
+        s,
+    )
+    return s
+
+
+def _san_clean_cell(text: str) -> str:
+    """Strip HTML tag leaks / OCR junk; map $+ aliases to 総計."""
+    t = re.sub(r"<[^>]+>", "", str(text or "")).strip()
+    if not t:
+        return ""
+    # PDF table extract often splits "２００ｇ" / "千葉・茨城" across lines.
+    t = t.replace("\r", " ").replace("\n", " ")
+    t = re.sub(r"\s*・\s*", "・", t)
+    # "千葉 茨城・" (dot after second token) → "千葉・茨城"
+    m_origin = re.fullmatch(r"(.+?)\s+(.+?)・", t)
+    if m_origin and _SAN_ORIGIN_HINT_RE.search(t):
+        t = f"{m_origin.group(1)}・{m_origin.group(2)}"
+    t = re.sub(r"ベジ\s*コープ", "ベジコープ", t)
+    # Keep brand | product separated by ideographic space when present/implied.
+    t = re.sub(r"^(ベジコープ)[ \t]+", r"\1　", t)
+    t = re.sub(r"^(ベジコープ)(?=[ぁ-んァ-ン一-龯])", r"\1　", t)
+    if "　" in t:
+        left, right = t.split("　", 1)
+        t = _san_join_cjk_fragments(left) + "　" + _san_join_cjk_fragments(right)
+    else:
+        t = _san_join_cjk_fragments(t)
+    t = re.sub(r"[ \t]+", " ", t).strip()
+    # Origin OCR: "長野 群馬" / "長野っ群馬" / "千葉 』茨城" → "長野・群馬"
+    if _SAN_ORIGIN_HINT_RE.search(t) and "ベジコープ" not in t:
+        t = re.sub(r"[』っ*`'′]", "・", t)
+        prefs = _SAN_ORIGIN_HINT_RE.findall(t)
+        if len(prefs) >= 2:
+            t = "・".join(dict.fromkeys(prefs))
+        else:
+            t = re.sub(r"\s*・\s*", "・", t)
+            t = re.sub(
+                r"(千葉|茨城|群馬|長野|栃木|埼玉|静岡|神奈川|東京)"
+                r"\s+"
+                r"(千葉|茨城|群馬|長野|栃木|埼玉|静岡|神奈川|東京)",
+                r"\1・\2",
+                t,
+            )
+    # Spec OCR: "1508"/"200呂"/"1 508" → "150g"/"200g"
+    spec_m = re.fullmatch(r"([0-9０-９]{2,4})\s*[8８呂]", re.sub(r"\s+", "", t))
+    if spec_m and not re.search(r"[gGｇＧ本袋]", t):
+        digits = spec_m.group(1).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+        t = f"{digits}g"
+    else:
+        spec_m2 = re.fullmatch(r"([0-9０-９]+)\s+([0-9０-９]{2,3})\s*[8８呂gGｇＧ]?", t)
+        if spec_m2 and not re.search(r"[本袋]", t):
+            d = (spec_m2.group(1) + spec_m2.group(2)).translate(
+                str.maketrans("０１２３４５６７８９", "0123456789")
+            )
+            if len(d) in (3, 4):
+                t = f"{d}g"
+    compact = re.sub(r"[\s　]+", "", t)
+    if _SAN_JUNK_CELL_RE.match(compact):
+        # Lone header junk — drop (caller skips). $+ alone → 総計 when used as label.
+        if re.match(r"^(?:\$\+?|＄\+?|\$\s*\+|＄\s*＋)$", compact):
+            return "総計"
+        return ""
+    if _SAN_TOTAL_ALIAS_RE.match(compact) and "総" not in compact and "計" not in compact:
+        return "総計"
+    if compact in ("総計", "合計", "計"):
+        return "総計" if compact != "合計" else "合計"
+    return t
+
+
+def _san_is_junk_cell(text: str) -> bool:
+    compact = re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", str(text or "")))
+    return bool(compact) and bool(_SAN_JUNK_CELL_RE.match(compact)) and not re.match(
+        r"^(?:\$\+?|＄\+?|\$\s*\+|＄\s*＋)$", compact
+    )
+
+
+def _san_rejoin_spec_fragments(name: str, origin: str, spec: str, qtys: list) -> tuple:
+    """Fix '1 50' | 'g' split specs that leaked into the first date column."""
+    name, origin, spec = str(name or "").strip(), str(origin or "").strip(), str(spec or "").strip()
+    qtys = [str(q or "").strip() for q in (qtys or [])]
+    if qtys and re.fullmatch(r"[gGｇＧ]", qtys[0] or "") and re.search(r"\d", spec):
+        spec = re.sub(r"\s+", "", spec) + qtys[0]
+        qtys[0] = "0"
+    # '1 50' / '2 00' → '150g' / '200g' when unit missing but digits look like weight.
+    m = re.fullmatch(r"([０-９0-9]+)\s+([０-９0-9]{2})", spec)
+    if m and not re.search(r"[gGｇＧ本袋]", spec):
+        spec = f"{m.group(1)}{m.group(2)}g"
+    # Digit-only "product name" is a shifted qty — clear it.
+    if name and re.fullmatch(r"\d{1,3}", name) and not _SAN_ORIGIN_HINT_RE.search(name):
+        name = ""
+    # 'F-' OCR garbage in 産地.
+    if origin and re.fullmatch(r"F[-−–]?", origin, re.IGNORECASE):
+        origin = ""
+    return name, origin, spec, qtys
+
+
+def _san_parse_markdown_pipe_tables(md: str) -> list:
+    """Parse GitHub-style | pipe | tables from DeepSeek markdown into 2D grids."""
+    if not isinstance(md, str) or "|" not in md:
+        return []
+    grids: list = []
+    cur: list = []
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("|"):
+            if len(cur) >= 2:
+                grids.append(cur)
+            cur = []
+            continue
+        # Skip markdown separator rows: |---|---|
+        cells_raw = [c.strip() for c in line.strip("|").split("|")]
+        if cells_raw and all(re.fullmatch(r":?-{3,}:?", c or "") for c in cells_raw):
+            continue
+        cells = [_san_clean_cell(c) for c in cells_raw]
+        if any(str(c).strip() for c in cells):
+            cur.append(cells)
+    if len(cur) >= 2:
+        grids.append(cur)
+    return grids
+
+
+def _san_grid_from_tables(output: dict) -> Optional[list]:
+    """Build a 2D string grid from DeepSeek/Docling/HTML/markdown tables."""
+    grids: list = []
+
+    def _rows_from_data(data) -> Optional[list]:
+        if not isinstance(data, list) or not data:
+            return None
+        if isinstance(data[0], dict):
+            # Preserve insertion order of keys from first row, then union.
+            keys: list = []
+            seen = set()
+            for row in data:
+                if not isinstance(row, dict):
+                    continue
+                for k in row.keys():
+                    sk = str(k)
+                    if sk not in seen:
+                        seen.add(sk)
+                        keys.append(sk)
+            if not keys:
+                return None
+            hdr = [_san_clean_cell(k) or str(k) for k in keys]
+            body = []
+            for row in data:
+                if not isinstance(row, dict):
+                    continue
+                body.append([_san_clean_cell(row.get(k, "")) for k in keys])
+            return [hdr] + body
+        if isinstance(data[0], (list, tuple)):
+            return [[_san_clean_cell(c) for c in row] for row in data]
+        return None
+
+    for tbl in output.get("tables") or []:
+        if not isinstance(tbl, dict):
+            continue
+        grid = _rows_from_data(tbl.get("data"))
+        if grid and len(grid) >= 2:
+            grids.append(grid)
+        md = tbl.get("markdown") or ""
+        if isinstance(md, str) and "<table" in md.lower():
+            parsed = _parse_html_table(md)
+            grid = _rows_from_data(parsed)
+            if grid and len(grid) >= 2:
+                grids.append(grid)
+        if isinstance(md, str) and "|" in md:
+            grids.extend(_san_parse_markdown_pipe_tables(md))
+
+    for eng_key in ("deepseek", "docling"):
+        block = output.get(eng_key) or {}
+        if not isinstance(block, dict):
+            continue
+        md = block.get("markdown") or block.get("text") or ""
+        if isinstance(md, str) and "<table" in md.lower():
+            # Extract each <table>…</table> chunk.
+            for m in re.finditer(r"<table\b[\s\S]*?</table>", md, re.IGNORECASE):
+                parsed = _parse_html_table(m.group(0))
+                grid = _rows_from_data(parsed)
+                if grid and len(grid) >= 2:
+                    grids.append(grid)
+        # DeepSeek usually returns pipe markdown, not HTML.
+        if isinstance(md, str) and "|" in md:
+            grids.extend(_san_parse_markdown_pipe_tables(md))
+        for tbl in block.get("tables") or []:
+            if not isinstance(tbl, dict):
+                continue
+            grid = _rows_from_data(tbl.get("data"))
+            if grid and len(grid) >= 2:
+                grids.append(grid)
+
+    if not grids:
+        return None
+    # Prefer the grid with the most date-like headers.
+    def _date_score(g: list) -> int:
+        hdr = g[0] if g else []
+        return sum(1 for c in hdr if _san_all_date_labels(str(c)))
+
+    grids.sort(key=lambda g: (_date_score(g), len(g), len(g[0] if g else [])), reverse=True)
+    return grids[0]
+
+
+def _extract_santoku_from_grid(grid: list) -> Optional[list]:
+    """Normalize a DeepSeek/HTML 2D grid to 商品名|産地|規格|MM/DD…|総計."""
+    if not grid or len(grid) < 2:
+        return None
+    rows = [[_san_clean_cell(c) for c in (r or [])] for r in grid]
+    rows = [r for r in rows if any(str(c).strip() for c in r)]
+    if len(rows) < 2:
+        return None
+
+    # Drop leading row-index column when every body cell is a small integer.
+    if all(re.fullmatch(r"\d{1,3}", str((r[0] if r else "") or "").strip() or "x") for r in rows[1:]):
+        # Only drop when header looks like junk / empty / '#'.
+        h0 = str(rows[0][0] if rows[0] else "").strip()
+        if not h0 or _san_is_junk_cell(h0) or h0 in ("#", "＃", "No", "NO", "行"):
+            rows = [r[1:] for r in rows]
+
+    hdr = rows[0]
+    body = rows[1:]
+
+    # Promote a date-band body row into the header when header lacks dates.
+    hdr_dates = sum(1 for c in hdr if _san_all_date_labels(str(c)))
+    if body:
+        b0_dates = sum(1 for c in body[0] if _san_all_date_labels(str(c)))
+        if b0_dates >= 2 and hdr_dates < 2:
+            hdr = body[0]
+            body = body[1:]
+
+    # Collect week dates; treat $+ as total marker.
+    week = _san_unique_week_dates([str(c) for c in hdr])
+    if not week:
+        # Peek early body rows for dates-in-row bug.
+        for r in body[:2]:
+            week = _san_unique_week_dates([str(c) for c in r])
+            if week:
+                break
+    if not week:
+        return None
+
+    # Locate source date / total column indices.
+    src_date_idx: list = []
+    src_total_idx = -1
+    for i, h in enumerate(hdr):
+        hs = str(h or "").strip()
+        if _san_all_date_labels(hs):
+            src_date_idx.append(i)
+        elif _SAN_TOTAL_ALIAS_RE.match(re.sub(r"\s+", "", hs)) or hs in ("総計", "合計", "計"):
+            src_total_idx = i
+    if not src_date_idx:
+        # Assume dates start after 3 fixed cols.
+        for i in range(3, len(hdr)):
+            if i == src_total_idx:
+                continue
+            src_date_idx.append(i)
+    if src_total_idx < 0 and hdr:
+        # Trailing non-date column → total.
+        last = len(hdr) - 1
+        if last not in src_date_idx:
+            src_total_idx = last
+
+    out_header = list(_SAN_FIXED) + week + ["総計"]
+    n_dates = len(week)
+    out_body: list = []
+    for r in body:
+        # Skip leftover date-band / junk-only rows.
+        filled = [str(c or "").strip() for c in r if str(c or "").strip()]
+        if not filled:
+            continue
+        date_hits = sum(1 for c in r if _san_all_date_labels(str(c)))
+        junk_hits = sum(1 for c in r if _san_is_junk_cell(str(c)))
+        if date_hits >= max(2, len(filled) // 2):
+            continue
+        if junk_hits and junk_hits + date_hits >= len(filled):
+            continue
+        if _san_is_noise_row(r):
+            continue
+
+        name = str(r[0] if len(r) > 0 else "")
+        origin = str(r[1] if len(r) > 1 else "")
+        spec = str(r[2] if len(r) > 2 else "")
+        # If left headers were th/# junk, fixed cols may be misaligned — try
+        # finding the first non-junk / non-date / non-qty-looking text as name.
+        if (not name or re.fullmatch(r"\d{1,3}", name)) and len(r) > 3:
+            for cell in r[:3]:
+                cs = str(cell or "").strip()
+                if not cs or _san_is_junk_cell(cs) or _san_all_date_labels(cs):
+                    continue
+                if re.fullmatch(r"\d{1,3}", cs):
+                    continue
+                if _SAN_ORIGIN_HINT_RE.search(cs) and "ベジコープ" not in cs:
+                    origin = origin or cs
+                elif _SAN_SPEC_RE.search(_hai_compact(cs)):
+                    spec = spec or cs
+                elif not name:
+                    name = cs
+
+        name, origin, spec = _san_split_left_fields(name, origin, spec)
+        raw_qtys = [str(r[i] if i < len(r) else "") for i in src_date_idx] if src_date_idx else list(r[3:3 + n_dates])
+        name, origin, spec, raw_qtys = _san_rejoin_spec_fragments(name, origin, spec, raw_qtys)
+        qtys = _san_expand_qty_cells(raw_qtys, n_dates)
+        total = str(r[src_total_idx] if 0 <= src_total_idx < len(r) else "").strip()
+        total = _san_clean_cell(total)
+        if total in ("総計", "合計") or _san_is_junk_cell(total):
+            total = ""
+        if not total:
+            try:
+                total = str(sum(int(q) for q in qtys if str(q).isdigit()))
+            except Exception:
+                total = ""
+        if not _san_is_product_row(name, origin, spec, qtys):
+            continue
+        out_body.append([name, origin, spec] + qtys + [str(total).strip()])
+
+    if not out_body:
+        return None
+    # Post-normalize product rows (spec L, qty vs 総計).
+    fixed_body = []
+    for row in out_body:
+        name, origin, spec = row[0], row[1], row[2]
+        qtys = row[3:-1]
+        total = row[-1]
+        if not str(spec).strip() and re.search(r"(リーフ|レタス)", name or ""):
+            spec = "Ｌ"
+        qtys = _san_reconcile_qtys(qtys, total)
+        if not str(total).strip():
+            try:
+                total = str(sum(int(q) for q in qtys if str(q).isdigit()))
+            except Exception:
+                total = ""
+        fixed_body.append([name, origin, spec] + qtys + [str(total).strip()])
+    return [out_header] + fixed_body
+
+
+def _san_reconcile_qtys(qtys: list, total: str) -> list:
+    """Fix single-cell digit OCR confusions using 総計 as checksum."""
+    vals: list = []
+    for q in qtys:
+        s = str(q or "").strip()
+        vals.append(int(s) if s.isdigit() else 0)
+    try:
+        t = int(re.sub(r"\D", "", str(total or "")) or "x")
+    except Exception:
+        return [str(v) for v in vals] if vals else [str(q or "0") for q in qtys]
+    if sum(vals) == t:
+        return [str(v) for v in vals]
+    # Adjust one suspicious cell so day sum matches 総計.
+    for i, v in enumerate(vals):
+        need = t - (sum(vals) - v)
+        if 0 <= need <= 9 and need != v and v in (3, 5, 6, 7, 8, 9) and need in (0, 1, 2):
+            vals[i] = need
+            if sum(vals) == t:
+                return [str(x) for x in vals]
+            vals[i] = v
+    return [str(v) for v in vals]
+
+
+def _san_rows_look_weak(rows: Optional[list]) -> bool:
+    """True when day qty OCR clearly failed (all zeros / bad 総計 sums)."""
+    if not rows or len(rows) < 2:
+        return True
+    hdr = rows[0]
+    date_idx = [i for i, h in enumerate(hdr) if _san_all_date_labels(str(h))]
+    if not date_idx:
+        return True
+    tot_idx = next(
+        (i for i, h in enumerate(hdr) if str(h).strip() in ("総計", "合計")),
+        len(hdr) - 1,
+    )
+    weak = 0
+    any_nonzero_day = False
+    any_nonzero_total = False
+    for r in rows[1:]:
+        qtys = [str(r[i] if i < len(r) else "").strip() for i in date_idx]
+        total_s = str(r[tot_idx] if tot_idx < len(r) else "").strip()
+        try:
+            total_v = int(re.sub(r"\D", "", total_s) or "0")
+        except Exception:
+            total_v = 0
+        day_sum = sum(int(q) for q in qtys if q.isdigit())
+        nonzero = sum(1 for q in qtys if q.isdigit() and int(q) > 0)
+        if nonzero:
+            any_nonzero_day = True
+        if total_v > 0:
+            any_nonzero_total = True
+        if total_v > 0 and nonzero == 0:
+            weak += 1
+        elif total_v > 0 and day_sum != total_v:
+            weak += 1
+        elif total_v == 0 and nonzero == 0 and any(
+            str(r[i] if i < len(r) else "").strip() for i in range(min(3, len(r)))
+        ):
+            # Product line with no quantities at all — typical scanned-PDF miss.
+            weak += 1
+    if not any_nonzero_day and not any_nonzero_total and len(rows) > 1:
+        return True
+    return weak >= max(1, (len(rows) - 1 + 1) // 2)
+
+
+def _san_line_positions(mask, axis: str = "h", min_len_ratio: float = 0.2) -> list:
+    import numpy as np
+
+    h, w = mask.shape[:2]
+    if axis == "h":
+        proj = (mask > 0).sum(axis=1)
+        thresh = w * min_len_ratio
+    else:
+        proj = (mask > 0).sum(axis=0)
+        thresh = h * min_len_ratio
+    idxs = [int(i) for i, v in enumerate(proj) if v > thresh]
+    if not idxs:
+        return []
+    groups = []
+    start = prev = idxs[0]
+    for i in idxs[1:]:
+        if i <= prev + 3:
+            prev = i
+        else:
+            groups.append((start, prev))
+            start = prev = i
+    groups.append((start, prev))
+    return [int((a + b) / 2) for a, b in groups]
+
+
+def _san_render_pdf_bgr(pdf_path: str, dpi: int = 300):
+    """Rasterize first PDF page to BGR ndarray (scanned 三徳 sheets)."""
+    try:
+        import fitz
+        import numpy as np
+        import cv2
+    except Exception:
+        return None
+    try:
+        doc = fitz.open(pdf_path)
+        page = doc[0]
+        pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0), alpha=False)
+        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+        if pix.n == 4:
+            img = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+        elif pix.n == 1:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        else:
+            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+        doc.close()
+        return img
+    except Exception as exc:
+        logger.debug("santoku rasterize failed: %s", exc)
+        return None
+
+
+def _san_ocr_crop(img_bgr, digits_only: bool = False) -> str:
+    """OCR one table cell. Prefer Paddle; fall back to EasyOCR / digit blobs."""
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        return ""
+    if img_bgr is None or getattr(img_bgr, "size", 0) == 0:
+        return ""
+    crop = img_bgr
+    ch, cw = crop.shape[:2]
+    scale = 3 if max(ch, cw) < 60 else (2 if digits_only else 1)
+    if scale > 1:
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+
+    # --- PaddleOCR ---
+    ocr = _get_paddle()
+    if ocr is not None:
+        try:
+            rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+            result = ocr.ocr(rgb, cls=not digits_only)
+            texts = []
+            if result and result[0]:
+                for item in result[0]:
+                    try:
+                        _bbox, (text, conf) = item
+                        if float(conf) < 0.3:
+                            continue
+                        texts.append(str(text))
+                    except (TypeError, ValueError, IndexError):
+                        continue
+            joined = " ".join(texts).strip()
+            if digits_only:
+                digs = "".join(ch for ch in joined if ch.isdigit())
+                if digs:
+                    return digs[:3]
+            elif joined:
+                return joined
+        except (Exception, SystemExit):
+            pass
+
+    # --- EasyOCR fallback (local/dev when paddle missing) ---
+    try:
+        import easyocr  # type: ignore
+        if not hasattr(_san_ocr_crop, "_easy"):
+            _san_ocr_crop._easy = easyocr.Reader(["ja", "en"], gpu=False)  # type: ignore[attr-defined]
+        reader = _san_ocr_crop._easy  # type: ignore[attr-defined]
+        rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        if digits_only:
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            gray = cv2.GaussianBlur(gray, (3, 3), 0)
+            _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            if (bw < 128).mean() > 0.55:
+                bw = 255 - bw
+            rgb = cv2.cvtColor(bw, cv2.COLOR_GRAY2RGB)
+            res = reader.readtext(rgb, detail=1, paragraph=False, allowlist="0123456789")
+            best = ""
+            best_c = -1.0
+            for _b, text, conf in res or []:
+                digs = "".join(ch for ch in str(text) if ch.isdigit())
+                if digs and float(conf) > best_c:
+                    best, best_c = digs, float(conf)
+            if best:
+                return best[:3]
+            # Connected-component fallback for lone 0/1.
+            inv = 255 - bw
+            n_lbl, _labels, stats, _ = cv2.connectedComponentsWithStats(inv, connectivity=8)
+            H, W = inv.shape
+            cands = []
+            for i in range(1, n_lbl):
+                _x, _y, ww, hh, area = stats[i]
+                if area < 20 or area > H * W * 0.5 or hh < H * 0.25:
+                    continue
+                aspect = hh / max(1, ww)
+                if aspect > 2.2:
+                    cands.append("1")
+                elif 0.8 <= aspect <= 2.2 and area > 40:
+                    cands.append("0")
+            if cands:
+                return cands[0]
+            return ""
+        res = reader.readtext(rgb, detail=0, paragraph=False)
+        return " ".join(res).strip() if res else ""
+    except Exception:
+        return ""
+
+
+def _san_grid_from_raster(pdf_path: str) -> Optional[list]:
+    """
+    Scanned 三徳 PDFs have no text layer — detect ruling lines and OCR each cell.
+    Returns a raw 2D grid (header + body) or None.
+    """
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        return None
+    img = _san_render_pdf_bgr(pdf_path, dpi=300)
+    if img is None:
+        return None
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    inv = cv2.bitwise_not(gray)
+    thr = cv2.adaptiveThreshold(inv, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 15, -2)
+    _, thr2 = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    thr = cv2.bitwise_or(thr, thr2)
+    h, w = thr.shape
+    hk = max(25, w // 30)
+    vk = max(25, h // 30)
+    horizontal = cv2.morphologyEx(
+        thr, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (hk, 1))
+    )
+    vertical = cv2.morphologyEx(
+        thr, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, vk))
+    )
+    ys = _san_line_positions(horizontal, "h", 0.25)
+    xs = _san_line_positions(vertical, "v", 0.10)
+    if len(xs) < 5:
+        xs = _san_line_positions(vertical, "v", 0.05)
+    if len(ys) < 2 or len(xs) < 5:
+        logger.debug("santoku raster grid: insufficient rulings ys=%s xs=%s", len(ys), len(xs))
+        return None
+
+    # Keep the densest contiguous horizontal-line band (the order table).
+    if len(ys) > 8:
+        # Drop outliers far from the median gap cluster near mid-page.
+        mid = sorted(ys)[len(ys) // 2]
+        ys = [y for y in ys if abs(y - mid) < h * 0.35]
+    if len(ys) < 2:
+        return None
+
+    nrows = len(ys) - 1
+    ncols = len(xs) - 1
+    if nrows < 1 or ncols < 5:
+        return None
+
+    grid: list = []
+    for i in range(nrows):
+        row = []
+        for j in range(ncols):
+            x0, x1 = xs[j], xs[j + 1]
+            y0, y1 = ys[i], ys[i + 1]
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                row.append("")
+                continue
+            pad = 2
+            cell = img[max(0, y0 + pad): min(h, y1 - pad), max(0, x0 + pad): min(w, x1 - pad)]
+            # Cols after 商品名/産地/規格 are date+総計 digits (header row still text).
+            digits_only = i > 0 and j >= 3
+            row.append(_san_ocr_crop(cell, digits_only=digits_only))
+        grid.append(row)
+    if len(grid) < 2:
+        return None
+    return grid
+
+
+def _san_extract_from_pdf_raster(pdf_path: str) -> Optional[list]:
+    """Full scanned-PDF path → normalized 三徳 sheet rows."""
+    if not pdf_path:
+        return None
+    grid = _san_grid_from_raster(pdf_path)
+    if not grid:
+        return None
+    return _extract_santoku_from_grid(grid)
+
+
+def _extract_santoku_rows(lines: list) -> Optional[list]:
+    """Extract 商品名/産地/規格 + date cols + 総計. Never stack dates; skip noise."""
+    items = _hai_items(lines)
+    if not items:
+        return None
+
+    # Collect every date glyph (multi-date cells → multiple hits with shared xc).
+    date_hits: list = []
+    for it in items:
+        labels = _san_all_date_labels(it["text"])
+        if not labels:
+            continue
+        width = max(1.0, float(it["xr"] - it["xl"]))
+        for i, lbl in enumerate(labels):
+            # Spread stacked labels horizontally so each gets its own column.
+            xc = it["xc"] if len(labels) == 1 else it["xl"] + (i + 0.5) * width / len(labels)
+            date_hits.append(({"xc": xc, "y": it["y"], "text": lbl}, lbl))
+    if not date_hits:
+        return None
+
+    _y_bk: dict = {}
+    for it, _ in date_hits:
+        bk = round(it["y"] / 20) * 20
+        _y_bk[bk] = _y_bk.get(bk, 0) + 1
+    hdr_y = max(_y_bk, key=_y_bk.__getitem__)
+    # Rows on this form are ~18–24px apart — keep header band tight so the
+    # first product line is never mistaken for 商品名/産地/規格 labels.
+    heights = sorted(it["h"] for it in items) or [12.0]
+    HDR_TOL = max(8.0, min(14.0, heights[len(heights) // 2] * 0.7))
+
+    date_anchors: list = []
+    seen_xc: list = []
+    seen_lbl: set = set()
+    for it, lbl in date_hits:
+        if abs(it["y"] - hdr_y) > HDR_TOL:
+            continue
+        if lbl in seen_lbl:
+            continue
+        if any(abs(it["xc"] - sx) < 12 for sx in seen_xc):
+            # Same x — keep first label only (already unique via seen_lbl).
+            continue
+        seen_xc.append(it["xc"])
+        seen_lbl.add(lbl)
+        date_anchors.append({"xc": it["xc"], "label": lbl})
+    date_anchors.sort(key=lambda a: a["xc"])
+    if not date_anchors:
+        return None
+
+    # Keep OCR-week dates as-is (e.g. 09/28|09/29|10/01|10/02) — one MM/DD per
+    # column, no weekday names, no forced 7-day pad.
+    week_labels = _san_unique_week_dates([a["label"] for a in date_anchors])
+    if not week_labels:
+        return None
+    if len(date_anchors) >= 2:
+        gap = (date_anchors[-1]["xc"] - date_anchors[0]["xc"]) / max(1, len(date_anchors) - 1)
+    else:
+        gap = 50.0
+    first_xc = date_anchors[0]["xc"]
+    # Re-map anchors to unique labels in left→right order (drop dup/stack).
+    date_anchors = [
+        {"xc": first_xc + i * gap, "label": week_labels[i]}
+        for i in range(len(week_labels))
+    ]
+
+    first_date_xc = date_anchors[0]["xc"]
+    last_date_xc = date_anchors[-1]["xc"]
+
+    # Only real header keywords — never invent labels from product cells.
+    _san_fixed_norm = [_hai_compact(s) for s in _SAN_FIXED]
+    left_hdr = [
+        it for it in items
+        if abs(it["y"] - hdr_y) <= HDR_TOL
+        and it["xc"] < first_date_xc - 10
+        and not _san_all_date_labels(it["text"])
+        and _hai_compact(it["text"]) in _san_fixed_norm
+    ]
+    left_hdr.sort(key=lambda a: a["xc"])
+
+    fixed_anchors: list = []
+    seen_fixed: set = set()
+    for it in left_hdr:
+        t_norm = _hai_compact(it["text"])
+        label = _SAN_FIXED[_san_fixed_norm.index(t_norm)]
+        if label in seen_fixed:
+            continue
+        seen_fixed.add(label)
+        fixed_anchors.append({"xc": it["xc"], "label": label})
+
+    if len(fixed_anchors) < len(_SAN_FIXED):
+        have = {a["label"] for a in fixed_anchors}
+        margin = max(5.0, first_date_xc * 0.04)
+        span = max(1.0, first_date_xc - margin)
+        n = len(_SAN_FIXED)
+        for i, label in enumerate(_SAN_FIXED):
+            if label in have:
+                continue
+            fixed_anchors.append({"xc": margin + (i + 0.5) * span / n, "label": label})
+        fixed_anchors.sort(key=lambda a: (_SAN_FIXED.index(a["label"]), a["xc"]))
+        # Keep one anchor per fixed label in printed order.
+        ordered = []
+        have2 = set()
+        for label in _SAN_FIXED:
+            match = next((a for a in fixed_anchors if a["label"] == label), None)
+            if match and label not in have2:
+                ordered.append(match)
+                have2.add(label)
+        fixed_anchors = ordered
+
+    right_hdr = sorted(
+        [
+            it for it in items
+            if abs(it["y"] - hdr_y) <= HDR_TOL and it["xc"] > last_date_xc + 15
+            and not _san_all_date_labels(it["text"])
+        ],
+        key=lambda a: a["xc"],
+    )
+    if right_hdr:
+        total_xc = right_hdr[0]["xc"]
+    else:
+        total_xc = date_anchors[-1]["xc"] + gap
+    total_anchor = {"xc": total_xc, "label": "総計"}
+
+    anchors = fixed_anchors + date_anchors + [total_anchor]
+    header = [a["label"] for a in anchors]
+    n_fixed = len(_SAN_FIXED)
+    n_dates = len(date_anchors)
+    total_idx = n_fixed + n_dates
+
+    bounds = [-float("inf")]
+    for i in range(len(anchors) - 1):
+        bounds.append((anchors[i]["xc"] + anchors[i + 1]["xc"]) / 2.0)
+    bounds.append(float("inf"))
+    # Last day-qty sits between the last MM/DD header and 総計 — bias the
+    # split toward 総計 so "0" on 10/02 is not swallowed into 総計.
+    if n_dates >= 1 and gap > 0:
+        last_i = n_fixed + n_dates - 1
+        bounds[last_i + 1] = anchors[last_i]["xc"] + gap * 0.9
+
+    def _col(xc_val: float) -> int:
+        for i in range(len(anchors)):
+            if bounds[i] <= xc_val < bounds[i + 1]:
+                return i
+        return 0
+
+    y_bin = max(10.0, min(16.0, heights[len(heights) // 2] * 0.9))
+    rows_map: dict = {}
+    for it in items:
+        if abs(it["y"] - hdr_y) <= HDR_TOL:
+            continue
+        cleaned = _san_clean_cell(it["text"])
+        if not cleaned or _san_is_junk_cell(it["text"]):
+            continue
+        # Skip pure date glyphs that leaked into body.
+        if _san_all_date_labels(cleaned) and re.fullmatch(
+            r"[\d\s/／月（）()月火水木金土日曜]+", _hai_compact(cleaned)
+        ):
+            continue
+        rk = round(it["y"] / y_bin) * y_bin
+        rows_map.setdefault(rk, []).append({**it, "text": cleaned})
+
+    sheet_rows: list = [header]
+    for rk in sorted(rows_map):
+        cells = [""] * len(anchors)
+        for it in rows_map[rk]:
+            t = it["text"].strip()
+            if not t:
+                continue
+            ci = _col(it["xc"])
+            cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
+        if not any(c.strip() for c in cells):
+            continue
+        if _san_is_noise_row(cells):
+            continue
+
+        name, origin, spec = _san_split_left_fields(
+            cells[0] if n_fixed > 0 else "",
+            cells[1] if n_fixed > 1 else "",
+            cells[2] if n_fixed > 2 else "",
+        )
+        raw_qtys = cells[n_fixed:total_idx]
+        name, origin, spec, raw_qtys = _san_rejoin_spec_fragments(name, origin, spec, raw_qtys)
+        # Drop rows with no product / origin / spec signal at all.
+        if not name and not origin and not spec:
+            qty_blob = "".join(raw_qtys)
+            if not re.search(r"\d", qty_blob):
+                continue
+
+        qtys = _san_expand_qty_cells(raw_qtys, n_dates)
+        total = cells[total_idx] if total_idx < len(cells) else ""
+        total = _san_clean_cell(total)
+        if total in ("総計", "合計") or _san_is_junk_cell(total):
+            total = ""
+        if not str(total).strip():
+            try:
+                total = str(sum(int(q) for q in qtys if str(q).isdigit()))
+            except Exception:
+                total = ""
+
+        if not _san_is_product_row(name, origin, spec, qtys):
+            continue
+        if not str(spec).strip() and re.search(r"(リーフ|レタス)", name or ""):
+            spec = "Ｌ"
+        qtys = _san_reconcile_qtys(qtys, total)
+        out = [name, origin, spec] + qtys + [str(total).strip()]
+        sheet_rows.append(out)
+
+    return sheet_rows if len(sheet_rows) > 1 else None
+
+
+def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+    text += " " + str((output.get("deepseek") or {}).get("markdown") or "")
+    if not _should_extract_santoku(client_data, text):
+        return
+
+    rows = None
+    pdf_path = str(output.get("_hai_pdf") or "")
+    used_native = False
+
+    # Native PDF tables are the most reliable for digitally created sheets.
+    if pdf_path:
+        try:
+            import fitz  # pymupdf
+            doc = fitz.open(pdf_path)
+            for page in doc:
+                try:
+                    found = page.find_tables()
+                    tables = found.tables if hasattr(found, "tables") else list(found or [])
+                except Exception:
+                    tables = []
+                for tab in tables:
+                    try:
+                        grid = tab.extract()
+                    except Exception:
+                        grid = None
+                    if grid and len(grid) >= 2:
+                        rows = _extract_santoku_from_grid(grid)
+                        if rows:
+                            used_native = True
+                            break
+                if rows:
+                    break
+            doc.close()
+        except Exception as exc:
+            logger.debug("santoku PDF table extract skipped: %s", exc)
+
+    if not rows and pdf_path:
+        pdf_lines = _hai_lines_from_pdf(pdf_path)
+        if pdf_lines:
+            rows = _extract_santoku_rows(pdf_lines)
+
+    if not rows:
+        ocr_lines = (output.get("paddle") or {}).get("lines") or []
+        if ocr_lines:
+            rows = _extract_santoku_rows(ocr_lines)
+
+    # DeepSeek HTML / Docling tables.
+    if not rows:
+        grid = _san_grid_from_tables(output)
+        if grid:
+            rows = _extract_santoku_from_grid(grid)
+
+    # Scanned image PDFs (11.9W / 11.16W): no text layer + line-OCR misses day
+    # digits. Detect ruling lines and OCR each cell (digit-aware for qty cols).
+    if pdf_path and (not rows or (not used_native and _san_rows_look_weak(rows))):
+        try:
+            raster_rows = _san_extract_from_pdf_raster(pdf_path)
+        except Exception as exc:
+            logger.debug("santoku raster grid extract skipped: %s", exc)
+            raster_rows = None
+        if raster_rows and (
+            not rows
+            or _san_rows_look_weak(rows)
+            or (len(raster_rows) - 1) > (len(rows) - 1)
+        ):
+            rows = raster_rows
+
+    if not rows:
+        return
+    # Ensure clientHeaders match printed layout on the sheet itself.
+    sheet = {
+        "name": "三徳 OCR",
+        "rows": rows,
+        "headerIdx": 0,
+        "hasHeader": True,
+        "clientHeaders": list(rows[0]),
+    }
+    output.setdefault("custom_sheets", []).insert(0, sheet)
+    headers = rows[0]
+    output["santoku_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in rows[1:]
+    ]
+    # Rewrite generic Table 1 so Excel/Tables default view matches working format.
+    table_rows = [list(r) for r in rows]
+    for tbl in output.get("tables") or []:
+        if not isinstance(tbl, dict):
+            continue
+        keys = headers
+        tbl["data"] = [
+            {keys[i]: (row[i] if i < len(row) else "") for i in range(len(keys))}
+            for row in table_rows[1:]
+        ]
+        tbl["client_extracted_rows"] = output["santoku_extracted_rows"]
+        tbl["client_headers"] = list(keys)
+        tbl["client_header_found_at"] = 0
+        tbl["caption"] = tbl.get("caption") or "Table 1"
+        # Keep a markdown mirror without th/#/$+ junk.
+        try:
+            tbl["markdown"] = _table_data_to_markdown(tbl["data"])
+        except Exception:
+            pass
+    # Also normalize any existing custom sheet named Table 1 / Sheet1.
+    for cs in output.get("custom_sheets") or []:
+        if not isinstance(cs, dict):
+            continue
+        name = str(cs.get("name") or "")
+        if name in ("三徳 OCR",):
+            continue
+        if re.match(r"^(Table\s*\d+|Sheet1)$", name, re.IGNORECASE) or name.startswith("Table"):
+            cs["rows"] = table_rows
+            cs["hasHeader"] = True
+            cs["headerIdx"] = 0
+            cs["clientHeaders"] = list(headers)
+
 def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) -> None:
     """
     Route custom OCR extractors by exact client code.
@@ -1343,6 +2815,12 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     if profile == "fusui":
         _attach_fusui_sheet(output, client_data)
         return
+    if profile == "greenwald":
+        _attach_greenwald_sheet(output, client_data)
+        return
+    if profile == "santoku":
+        _attach_santoku_sheet(output, client_data)
+        return
     if profile == "nanohana":
         _attach_nanohana_sheet(output, client_data)
         return
@@ -1356,6 +2834,12 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
             return
     if _should_extract_wald(None, text):
         _attach_wald_delica_sheet(output, None)
+        return
+    if _should_extract_greenwald(None, text):
+        _attach_greenwald_sheet(output, None)
+        return
+    if _should_extract_santoku(None, text):
+        _attach_santoku_sheet(output, None)
         return
     if _should_extract_rosen(None, text):
         _attach_rosen_sheet(output, None)
@@ -1678,16 +3162,16 @@ _WALD_UNITS = {"箱", "パック", "袋", "pc", "cs", "ケース", "個", "本",
 
 
 def _is_wald_client(client_data: Optional[dict]) -> bool:
-    """wald_delica only — never greenwald (substring 'wald' used to bleed)."""
+    """worlddelica — code-exact profile check."""
     return _client_profile(client_data) == "wald"
 
 
 def _should_extract_wald(client_data: Optional[dict], text: str) -> bool:
-    """Run only for wald_delica, or for an unassigned scan of this form."""
+    """Run for worlddelica, or for an unassigned scan of this form."""
     if _client_code(client_data):
         return _is_wald_client(client_data)
     t = text or ""
-    if any(k in t.lower() for k in ("ワルドデリカ", "ワールドデリカ", "wald delica", "walddelica", "worlddelica")):
+    if any(k in t.lower() for k in ("ワールドデリカ", "ワルドデリカ", "wald delica", "walddelica", "worlddelica")):
         return True
     return "デリカフーズ" in t and "商品名" in t and _WALD_WDAY_RE.search(t) is not None
 

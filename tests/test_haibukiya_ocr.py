@@ -141,7 +141,7 @@ def test_haibukiya_splits_when_item_and_origin_headers_are_missed():
 
 def test_haibukiya_not_applied_to_other_clients():
     output = {"fused_text": "品目 JAN 栽培", "paddle": {"lines": _sample_lines(), "full_text": "品目"}}
-    eng._attach_haibukiya_sheet(output, {"code": "wald_delica", "name_ja": "ワルドデリカ"})
+    eng._attach_haibukiya_sheet(output, {"code": "worlddelica", "name_ja": "ワールドデリカ"})
     assert "haibukiya_extracted_rows" not in output
     eng._attach_haibukiya_sheet(output, {"code": "haibukiya", "name_ja": "灰吹屋"})
     assert output["custom_sheets"][0]["name"] == "灰吹屋 OCR"

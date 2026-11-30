@@ -124,7 +124,6 @@ def test_rosen_first_date_column_from_pdf_words():
 
 def test_rosen_profile_is_isolated():
     assert client_ocr.profile_for_code("rosen") == "rosen"
-    assert client_ocr.profile_for_code("greenwald") == "generic"
     assert eng._is_rosen_client({"code": "rosen"})
     assert not eng._is_rosen_client({"code": "haibukiya"})
     print("test_rosen_profile_is_isolated: PASSED")
@@ -165,7 +164,7 @@ def test_rosen_not_applied_to_other_clients():
         "paddle": {"full_text": "", "lines": _sample_lines()},
         "custom_sheets": [],
     }
-    eng._attach_rosen_sheet(output, {"code": "greenwald", "name_ja": "グリーンワルド"})
+    eng._attach_rosen_sheet(output, {"code": "haibukiya", "name_ja": "灰吹屋"})
     assert "rosen_extracted_rows" not in output
     eng._attach_rosen_sheet(output, {"code": "rosen", "name_ja": "ローゼン"})
     assert "rosen_extracted_rows" in output

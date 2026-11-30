@@ -45,10 +45,6 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
           <span>商品</span>
         </button>
-        <button class="nav-item" data-view="savedJson">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-          <span>保存 JSON</span>
-        </button>
 
       </div>
       <div class="sidebar-auth-footer" id="sidebarAuthFooter">
@@ -440,29 +436,6 @@
       </div>
 
 
-      <!-- SAVED JSON VIEW -->
-      <div class="view hidden" id="viewSavedJson">
-        <div class="order-topbar">
-          <div class="order-topbar-title">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-            保存 JSON
-          </div>
-          <input class="filter-search" id="savedJsonSearch" type="search" placeholder="ファイル名・取引先で検索…" style="max-width:220px" />
-          <span class="order-row-count" id="savedJsonCount">0 件</span>
-          <div class="order-toolbar-actions">
-            <button class="btn-sm" id="savedJsonAllExcelBtn" style="color:#1a7641;border-color:#1a7641" title="表示中の全件をExcelに一括エクスポート">📊 全件 Excel</button>
-            <button class="btn-sm" id="savedJsonRefreshBtn">↻ 更新</button>
-          </div>
-        </div>
-        <div class="saved-json-layout">
-          <div class="saved-json-list" id="savedJsonList">
-            <div class="saved-json-placeholder">読み込み中…</div>
-          </div>
-          <div class="saved-json-viewer" id="savedJsonViewer">
-            <div class="saved-json-placeholder">← 左のリストからジョブを選択してください</div>
-          </div>
-        </div>
-      </div>
 
     </div><!-- /main-area -->
   </div><!-- /app-shell -->
@@ -533,19 +506,19 @@
       <div class="modal-body">
         <div class="modal-field">
           <label class="modal-label" for="clientFormNameJa">取引先名 (日本語) <span class="required">*</span></label>
-          <input class="modal-input" id="clientFormNameJa" placeholder="例: 三徳" />
+          <input class="modal-input" id="clientFormNameJa" placeholder="例: 灰吹屋" />
         </div>
         <div class="modal-field">
           <label class="modal-label" for="clientFormNameEn">取引先名 (英語)</label>
-          <input class="modal-input" id="clientFormNameEn" placeholder="例: Santoku" />
+          <input class="modal-input" id="clientFormNameEn" placeholder="例: Haibukiya" />
         </div>
         <div class="modal-field">
           <label class="modal-label" for="clientFormCode">取引先コード <span class="required">*</span></label>
-          <input class="modal-input" id="clientFormCode" placeholder="例: SANTOKU" />
+          <input class="modal-input" id="clientFormCode" placeholder="例: HAIBUKIYA" />
         </div>
         <div class="modal-field">
           <label class="modal-label" for="clientFormKeywords">検出キーワード <small>— カンマ区切り（自動判別用）</small></label>
-          <input class="modal-input" id="clientFormKeywords" placeholder="例: 三徳,santoku,SANTOKU" />
+          <input class="modal-input" id="clientFormKeywords" placeholder="例: 灰吹屋,haibukiya,HAIBUKIYA" />
         </div>
         <div class="modal-row" style="display:flex;gap:12px">
           <div class="modal-field" style="width:130px">
@@ -560,7 +533,7 @@
         <div class="modal-field">
           <label class="modal-label" for="clientFormSkipPatterns">スキップパターン <small>— カンマ/改行区切り（任意）</small></label>
           <textarea class="modal-input" id="clientFormSkipPatterns" rows="2" placeholder="例: 合計,小計&#10;商品名:合計"></textarea>
-          <small style="color:var(--muted);font-size:11px">この取引先だけに適用。専用OCR（三徳など）はコード側レイアウトを優先します。</small>
+          <small style="color:var(--muted);font-size:11px">この取引先だけに適用。専用OCRレイアウトがある取引先はコード側レイアウトを優先します。</small>
         </div>
         <div class="modal-field" id="clientFormProfileNote" style="display:none;font-size:12px;color:var(--muted);background:rgba(0,0,0,.04);padding:8px 10px;border-radius:6px">
         </div>

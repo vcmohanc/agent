@@ -739,7 +739,7 @@ _TODAY_PROPS_COLS = 10
 _TODAY_TSUKIJI_COLS = 11
 _TODAY_NATIONAL_AZABU_COLS = 20  # 品目…備考 + Mon/変更…Sat/変更 (12 date cols)
 _TODAY_FUSUI_COLS = 7
-_TODAY_GREENWORLD_COLS = 7
+_TODAY_GREENWORLD_COLS = 8
 _TODAY_ROSEN_COLS = 13
 _TODAY_WORLDDELICA_COLS = 5
 _TODAY_JOSO_COLS = 8
@@ -926,10 +926,10 @@ def _default_today_order_rows(fmt: str = "chiba") -> list[dict]:
             {"type": "meta",   "cells": ["宛先：株式会社ベジコープ ご担当者様　／　担当：中谷（TEL 03-3857-7330　FAX 03-3857-7337）"] + [""] * (_TODAY_GREENWORLD_COLS - 1)},
             {"type": "meta",   "cells": ["発注日：2026年10月8日　／　店着予定日：2026年10月11日"] + [""] * (_TODAY_GREENWORLD_COLS - 1)},
             {"type": "spacer", "cells": [""] * _TODAY_GREENWORLD_COLS},
-            {"type": "header", "cells": ["No.", "商品名", "規格", "入数", "ケース数", "価格（CS）", "合計"]},
-            {"type": "item",   "cells": ["1", "有機カリーノケール（長野県産）", "1ケース", "", "2", "", ""]},
+            {"type": "header", "cells": ["発注日", "No.", "商品名", "規格", "入数", "ケース数", "価格（CS）", "合計"]},
+            {"type": "item",   "cells": ["", "1", "有機カリーノケール（長野県産）", "1ケース", "", "2", "", ""]},
             {"type": "spacer", "cells": [""] * _TODAY_GREENWORLD_COLS},
-            {"type": "data",   "cells": ["合計（ケース数）", "", "", "", "2", "", ""]},
+            {"type": "data",   "cells": ["合計（ケース数）", "", "", "", "", "2", "", ""]},
             {"type": "spacer", "cells": [""] * _TODAY_GREENWORLD_COLS},
             {"type": "note",   "cells": ["※ 今回の発注は「有機カリーノケール（長野県産）2ケース」のみ（黄色）。価格欄は原本で未記入。"] + [""] * (_TODAY_GREENWORLD_COLS - 1)},
             {"type": "note",   "cells": ["※ ご確認のうえ、納品書の返信をお願いします。"] + [""] * (_TODAY_GREENWORLD_COLS - 1)},
@@ -1094,7 +1094,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "greenworld":
-        col_widths = {"A": 7.0, "B": 36.0, "C": 12.0, "D": 9.0, "E": 10.0, "F": 12.0, "G": 12.0}
+        col_widths = {"A": 8.0, "B": 7.0, "C": 36.0, "D": 12.0, "E": 9.0, "F": 10.0, "G": 12.0, "H": 12.0}
         for col_letter, width in col_widths.items():
             ws.column_dimensions[col_letter].width = width
     elif fmt == "rosen":
@@ -1160,7 +1160,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
             elif fmt == "fusui":
                 is_num_col = (c_idx >= 3)
             elif fmt == "greenworld":
-                is_num_col = (c_idx >= 4)
+                is_num_col = (c_idx >= 5)
             elif fmt == "rosen":
                 is_num_col = (c_idx in (4, 5) or (c_idx >= 6 and c_idx <= 12))
             else:
@@ -1191,7 +1191,7 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                 elif fmt == "fusui":
                     horiz = "left" if c_idx == 2 else ("right" if c_idx >= 3 else "center")
                 elif fmt == "greenworld":
-                    horiz = "left" if c_idx == 2 else ("right" if c_idx >= 4 else "center")
+                    horiz = "left" if c_idx == 2 else ("right" if c_idx >= 5 else "center")
                 elif fmt == "rosen":
                     horiz = "left" if c_idx in (2, 13) else ("right" if c_idx in (4, 5) else "center")
                 else:
@@ -1267,9 +1267,9 @@ def _write_today_order_xlsx(rows: list[dict], fmt: str = "chiba", xlsx_path: Opt
                     if first_cell == "合計（ケース数）":
                         cell.font = font_summary
                         cell.fill = fill_summary
-                    if c_idx in (1, 4):
+                    if c_idx in (0, 1, 3, 4):
                         cell.alignment = Alignment(horizontal="center", vertical="center")
-                    elif c_idx in (2, 3):
+                    elif c_idx == 2:
                         cell.alignment = Alignment(horizontal="left", vertical="center")
                     elif c_idx >= 5:
                         cell.alignment = Alignment(horizontal="right", vertical="center")
@@ -1681,9 +1681,13 @@ def _enrich_client_row(row: dict) -> dict:
     out["ocr_profile"] = profile
     out["ocr_profile_label"] = {
         "haibukiya_layout": "専用OCR（灰吹屋レイアウト）",
-        "wald": "専用OCR（ワルドデリカ）",
+        "wald": "専用OCR（ワールドデリカ）",
+        "greenwald": "専用OCR（グリーンワルド様）",
+        "santoku": "専用OCR（三徳）",
         "rosen": "専用OCR（ローゼン）",
         "joso": "専用OCR（常総）",
+        "fusui": "専用OCR（風水プロジェクト）",
+        "nanohana": "専用OCR（なのはな）",
         "generic": "汎用（見出し/スキップ設定）",
     }.get(profile, profile)
     return out
@@ -2298,6 +2302,10 @@ async def _run_ocr(
             result["job_id"] = job_id
             if filename:
                 result["filename"] = filename
+            # Keep source PDF path so client extractors (三徳 native tables / raster)
+            # can re-run during formatting even if the engine popped `_hai_pdf`.
+            result["_hai_pdf"] = file_path
+            result["source_path"] = file_path
             matched_client = None
             matched_mode = "auto"
             if db.is_connected():
@@ -2315,6 +2323,8 @@ async def _run_ocr(
                     matched_mode=matched_mode,
                 )
                 jobs[job_id]["client"] = result.get("client") or matched_client
+            # Don't persist ephemeral filesystem hints into API responses.
+            result.pop("_hai_pdf", None)
         jobs[job_id]["result"] = result
         jobs[job_id]["status"] = "done"
     except asyncio.TimeoutError:

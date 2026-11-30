@@ -31,12 +31,6 @@ logger = logging.getLogger(__name__)
 # Master client list seeded into `ocr_clients`
 CLIENTS_SEED = [
     {
-        "code": "greenwald",
-        "name_ja": "グリーンワルド",
-        "name_en": "Greenwald",
-        "keywords": "グリーンワルド,greenwald",
-    },
-    {
         "code": "national",
         "name_ja": "ナショナル麻布",
         "name_en": "National Azabu",
@@ -55,10 +49,22 @@ CLIENTS_SEED = [
         "keywords": "ローゼン,口ーゼン,相鉄ローゼン,相鉄口ーゼン,rosen,sotetsu",
     },
     {
-        "code": "wald_delica",
-        "name_ja": "ワルドデリカ",
-        "name_en": "Wald Delica",
-        "keywords": "ワルドデリカ,ワルドデリ力,ワールドデリカ,wald delica,walddelica,wald_delica,worlddelica",
+        "code": "worlddelica",
+        "name_ja": "ワールドデリカ",
+        "name_en": "World Delica",
+        "keywords": "ワールドデリカ,株式会社ワールドデリカ,world delica,worlddelica",
+    },
+    {
+        "code": "greenwald",
+        "name_ja": "グリーンワルド様",
+        "name_en": "Greenwald",
+        "keywords": "グリーンワルド様,グリーンワルド,greenwald,g-world,価格（CS）,ケース数",
+    },
+    {
+        "code": "santoku",
+        "name_ja": "三徳",
+        "name_en": "Santoku",
+        "keywords": "三徳,株式会社三徳,㈱三徳,santoku",
     },
     {
         "code": "haibukiya",
@@ -957,8 +963,8 @@ def apply_client_ocr_formatting(
             if paddle_extracted:
                 result["paddle_extracted_rows"] = paddle_extracted
 
-    # ワルドデリカ sheet already forward-fills merged dates and keeps rows
-    # whose 数量 is blank. Prefer it over the generic column aligner.
+    # Wald (ワールドデリカ) sheet already forward-fills merged dates and keeps
+    # rows whose 数量 is blank. Prefer it over the generic column aligner.
     wald_rows = result.get("wald_extracted_rows")
     if isinstance(wald_rows, list) and wald_rows and _client_is_wald(client_pub):
         result["paddle_extracted_rows"] = wald_rows
@@ -971,6 +977,90 @@ def apply_client_ocr_formatting(
                 tbl["client_extracted_rows"] = wald_rows
                 tbl["client_headers"] = list(client_pub_cols)
                 tbl["client_header_found_at"] = 0
+
+    # グリーンワルド様: 発注日|商品名|規格|入数|ケース数|価格（CS）|合計
+    greenwald_rows = result.get("greenwald_extracted_rows")
+    if isinstance(greenwald_rows, list) and greenwald_rows and _client_is_greenwald(client_pub):
+        result["paddle_extracted_rows"] = greenwald_rows
+        gw_cols = list(greenwald_rows[0].keys())
+        for tbl in result.get("tables") or []:
+            if isinstance(tbl, dict):
+                tbl["client_extracted_rows"] = greenwald_rows
+                tbl["client_headers"] = gw_cols
+                tbl["client_header_found_at"] = 0
+        custom_sheets = result.get("custom_sheets")
+        if isinstance(custom_sheets, list):
+            for sheet in custom_sheets:
+                if not isinstance(sheet, dict):
+                    continue
+                if "グリーンワルド" not in str(sheet.get("name") or ""):
+                    continue
+                rows = sheet.get("rows")
+                if isinstance(rows, list) and rows:
+                    sheet_cols = [str(c) for c in (rows[0] or [])]
+                    if sheet_cols:
+                        sheet["clientHeaders"] = sheet_cols
+                        sheet["clientHeadingId"] = client_pub["id"]
+                        sheet["hasHeader"] = True
+                        sheet["headerIdx"] = 0
+
+    # 三徳: prefer dedicated sheet (商品名/産地/規格/dates/総計) over generic aligner.
+    # If engine attach was skipped (old worker / DeepSeek-only path), run it now.
+    if _client_is_santoku(client_pub):
+        san_rows = result.get("santoku_extracted_rows")
+        if not (isinstance(san_rows, list) and san_rows):
+            try:
+                from backend import ocr_engine as _eng
+                # Keep any known PDF path so native tables / raster path can run.
+                if not result.get("_hai_pdf"):
+                    for key in ("_hai_pdf", "pdf_path", "file_path", "source_path"):
+                        p = result.get(key)
+                        if p:
+                            result["_hai_pdf"] = p
+                            break
+                _eng._attach_santoku_sheet(result, client_pub)
+            except Exception as exc:
+                logger.warning("santoku attach during apply_client_ocr_formatting failed: %s", exc)
+            san_rows = result.get("santoku_extracted_rows")
+        if isinstance(san_rows, list) and san_rows:
+            result["paddle_extracted_rows"] = san_rows
+            san_cols = list(san_rows[0].keys())
+            for tbl in result.get("tables") or []:
+                if isinstance(tbl, dict):
+                    tbl["client_extracted_rows"] = san_rows
+                    tbl["client_headers"] = san_cols
+                    tbl["client_header_found_at"] = 0
+            custom_sheets = result.get("custom_sheets")
+            if isinstance(custom_sheets, list):
+                for sheet in custom_sheets:
+                    if not isinstance(sheet, dict):
+                        continue
+                    if "三徳" not in str(sheet.get("name") or ""):
+                        continue
+                    rows = sheet.get("rows")
+                    if isinstance(rows, list) and rows:
+                        sheet_cols = [str(c) for c in (rows[0] or [])]
+                        if sheet_cols:
+                            sheet["clientHeaders"] = sheet_cols
+                            sheet["clientHeadingId"] = client_pub["id"]
+                            sheet["hasHeader"] = True
+                            sheet["headerIdx"] = 0
+        else:
+            # Last resort: drop greeting/signature noise from generic aligner rows.
+            raw = result.get("paddle_extracted_rows")
+            if isinstance(raw, list) and raw:
+                cleaned = []
+                for row in raw:
+                    if not isinstance(row, dict):
+                        continue
+                    blob = "".join(str(v or "") for v in row.values())
+                    if re.search(r"いつもお世話|宜しくお願い|よろしくお願い|発注書です|㈱\s*三徳|中小原", blob):
+                        continue
+                    if not any(str(v or "").strip() for v in row.values()):
+                        continue
+                    cleaned.append(row)
+                if cleaned:
+                    result["paddle_extracted_rows"] = cleaned
 
     # 灰吹屋 columns are 品目 / 産地 / 単価/p / 単価/cs / JAN / 備考 / dates.
     # The generic 商品コード headers shift every value one column to the left.
@@ -1149,9 +1239,21 @@ def _client_is_nanohana(client: Optional[dict]) -> bool:
 
 
 def _client_is_wald(client: Optional[dict]) -> bool:
-    """wald_delica only — never greenwald."""
+    """worlddelica (Wald weekly-sheet OCR) — code-exact profile check."""
     from backend.client_ocr import client_ocr_profile
     return client_ocr_profile(client) == "wald"
+
+
+def _client_is_greenwald(client: Optional[dict]) -> bool:
+    """グリーンワルド様 — exact code greenwald."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "greenwald"
+
+
+def _client_is_santoku(client: Optional[dict]) -> bool:
+    """三徳 only — exact code santoku (not chiba santoku)."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "santoku"
 
 
 # ---------------------------------------------------------------------------
@@ -1848,20 +1950,8 @@ def _migrate():
             UPDATE ocr_clients
                SET header_row = 1,
                    heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-             WHERE code NOT IN ('fusui_project', 'wald_delica', 'haibukiya', 'national')
+             WHERE code NOT IN ('fusui_project', 'worlddelica', 'greenwald', 'santoku', 'haibukiya', 'national')
                AND (heading_columns IS NULL OR heading_columns = '')
-            """
-        )
-        cur.execute(
-            """
-            UPDATE ocr_clients
-               SET header_row = 1,
-                   heading_columns = '納品日, 商品名, 数量, 単位, 備考'
-             WHERE code = 'wald_delica'
-               AND (
-                    heading_columns IS NULL OR heading_columns = ''
-                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-               )
             """
         )
         cur.execute(
@@ -1872,12 +1962,15 @@ def _migrate():
                AND (keywords IS NULL OR keywords NOT LIKE '%風水%')
             """
         )
+        # Remove retired ワルドデリカ master — jobs/products FK SET NULL.
+        cur.execute("DELETE FROM ocr_clients WHERE code = 'wald_delica'")
         cur.execute(
             """
             UPDATE ocr_clients
-               SET keywords = CONCAT(keywords, ',ワールドデリカ,worlddelica')
-             WHERE code = 'wald_delica'
-               AND keywords NOT LIKE '%ワールドデリカ%'
+               SET keywords = 'ワールドデリカ,株式会社ワールドデリカ,world delica,worlddelica',
+                   header_row = 1,
+                   heading_columns = '納品日, 商品名, 数量, 単位, 備考'
+             WHERE code = 'worlddelica'
             """
         )
         # Fixed fields only — delivery dates come from each sheet's OCR week
@@ -1943,6 +2036,70 @@ def _migrate():
             """
         )
         _seed_clients(cur)
+        # worlddelica may be inserted by seed after earlier heading UPDATEs — pin columns.
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '納品日, 商品名, 数量, 単位, 備考',
+                   keywords = CASE
+                       WHEN keywords IS NULL OR keywords = '' OR keywords NOT LIKE '%ワールドデリカ%'
+                       THEN 'ワールドデリカ,株式会社ワールドデリカ,world delica,worlddelica'
+                       ELSE keywords
+                   END
+             WHERE code = 'worlddelica'
+               AND (
+                    heading_columns IS NULL OR TRIM(heading_columns) = ''
+                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
+               )
+            """
+        )
+        # グリーンワルド様: printed order columns (+ 発注日 from letterhead).
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '発注日, 商品名, 規格, 入数, ケース数, 価格（CS）, 合計',
+                   keywords = CASE
+                       WHEN keywords IS NULL OR keywords = '' OR keywords NOT LIKE '%グリーンワルド%'
+                       THEN 'グリーンワルド様,グリーンワルド,greenwald,g-world,価格（CS）,ケース数'
+                       ELSE keywords
+                   END
+             WHERE code = 'greenwald'
+               AND (
+                    heading_columns IS NULL OR TRIM(heading_columns) = ''
+                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
+               )
+            """
+        )
+        # 三徳: fixed corners only — OCR week MM/DD cols come from the sheet.
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '商品名, 産地, 規格, 総計',
+                   skip_patterns = NULL,
+                   keywords = CASE
+                       WHEN keywords IS NULL OR keywords = '' OR keywords NOT LIKE '%三徳%'
+                       THEN '三徳,株式会社三徳,㈱三徳,santoku'
+                       ELSE keywords
+                   END
+             WHERE code = 'santoku'
+               AND (
+                    heading_columns IS NULL OR TRIM(heading_columns) = ''
+                    OR heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
+               )
+            """
+        )
+        # Avoid auto-detect steal: bare 三徳 belongs to santoku, not chiba santoku.
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET keywords = REPLACE(REPLACE(keywords, ',三徳', ''), '三徳,', '')
+             WHERE code = 'chiba santoku'
+               AND keywords LIKE '%三徳%'
+            """
+        )
         cur.close()
 
 

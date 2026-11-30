@@ -67,7 +67,7 @@ def _sample_output():
 
 def test_wald_keeps_blank_qty_and_merged_dates():
     output = _sample_output()
-    client = {"code": "wald_delica", "name_ja": "ワルドデリカ"}
+    client = {"code": "worlddelica", "name_ja": "ワールドデリカ"}
     eng._attach_wald_delica_sheet(output, client)
 
     sheet = output["custom_sheets"][0]
@@ -215,9 +215,40 @@ def test_wald_not_applied_to_other_clients():
     print("test_wald_not_applied_to_other_clients: PASSED")
 
 
+def test_worlddelica_gets_same_wald_ocr():
+    output = _sample_output()
+    client = {"code": "worlddelica", "name_ja": "ワールドデリカ"}
+    eng._attach_wald_delica_sheet(output, client)
+    assert any(s.get("name") == "ワルドデリカ OCR" for s in output.get("custom_sheets") or [])
+    assert output.get("wald_extracted_rows")
+    result = {
+        "wald_extracted_rows": output["wald_extracted_rows"],
+        "paddle": output["paddle"],
+        "tables": [{"data": [["商品名", "数量"], ["有機サニーレタス15入", "2"]]}],
+        "fused_text": output["fused_text"],
+    }
+    out = db.apply_client_ocr_formatting(
+        result,
+        {
+            "id": 99,
+            "code": "worlddelica",
+            "name_ja": "ワールドデリカ",
+            "name_en": "World Delica",
+            "header_row": 1,
+            "heading_columns": "納品日, 商品名, 数量, 単位, 備考",
+            "skip_patterns": "",
+            "keywords": "ワールドデリカ",
+        },
+        matched_mode="manual",
+    )
+    names = [r["商品名"] for r in out["paddle_extracted_rows"]]
+    assert "北海道産有機玉ねぎお得用1kg 10入" in names
+    print("test_worlddelica_gets_same_wald_ocr: PASSED")
+
+
 def test_wald_rows_override_generic_alignment():
     output = _sample_output()
-    eng._attach_wald_delica_sheet(output, {"code": "wald_delica", "name_ja": "ワルドデリカ"})
+    eng._attach_wald_delica_sheet(output, {"code": "worlddelica", "name_ja": "ワールドデリカ"})
     result = {
         "wald_extracted_rows": output["wald_extracted_rows"],
         "paddle": output["paddle"],
@@ -225,14 +256,14 @@ def test_wald_rows_override_generic_alignment():
         "fused_text": output["fused_text"],
     }
     client = {
-        "id": 5,
-        "code": "wald_delica",
-        "name_ja": "ワルドデリカ",
-        "name_en": "Wald Delica",
+        "id": 3813,
+        "code": "worlddelica",
+        "name_ja": "ワールドデリカ",
+        "name_en": "World Delica",
         "header_row": 1,
         "heading_columns": "納品日, 商品名, 数量, 単位, 備考",
         "skip_patterns": "デリカフーズ,山武",
-        "keywords": "ワルドデリカ",
+        "keywords": "ワールドデリカ",
     }
     out = db.apply_client_ocr_formatting(result, client, matched_mode="manual")
     rows = out["paddle_extracted_rows"]
@@ -251,5 +282,6 @@ if __name__ == "__main__":
     test_wald_date_column_when_headers_are_missed()
     test_wald_keeps_handwritten_qty_without_a_product_name()
     test_wald_not_applied_to_other_clients()
+    test_worlddelica_gets_same_wald_ocr()
     test_wald_rows_override_generic_alignment()
     print("ALL WALD DELICA TESTS PASSED")

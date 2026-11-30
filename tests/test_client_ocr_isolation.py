@@ -13,11 +13,12 @@ from backend import database as db
 
 
 DROPDOWN_CODES = [
-    "greenwald",
     "national",
     "props_japan",
     "rosen",
-    "wald_delica",
+    "worlddelica",
+    "greenwald",
+    "santoku",
     "haibukiya",
     "sanchoku",
     "joso",
@@ -25,11 +26,12 @@ DROPDOWN_CODES = [
 ]
 
 EXPECTED_PROFILES = {
-    "greenwald": "generic",
     "national": "haibukiya_layout",
     "props_japan": "generic",
     "rosen": "rosen",
-    "wald_delica": "wald",
+    "worlddelica": "wald",
+    "greenwald": "greenwald",
+    "santoku": "santoku",
     "haibukiya": "haibukiya_layout",
     "sanchoku": "generic",
     "joso": "joso",
@@ -49,22 +51,34 @@ def test_profile_map_matches_dropdown():
     for code in DROPDOWN_CODES:
         assert code in client_ocr.CLIENT_OCR_PROFILES, f"missing profile for {code}"
         assert client_ocr.profile_for_code(code) == EXPECTED_PROFILES[code], code
-    # greenwald must never be wald
-    assert client_ocr.profile_for_code("greenwald") == "generic"
-    assert client_ocr.profile_for_code("wald_delica") == "wald"
+    assert client_ocr.profile_for_code("worlddelica") == "wald"
+    assert client_ocr.profile_for_code("greenwald") == "greenwald"
+    assert client_ocr.profile_for_code("santoku") == "santoku"
+    # Retired ワルドデリカ master must not keep a Wald profile.
+    assert "wald_delica" not in client_ocr.CLIENT_OCR_PROFILES
+    assert client_ocr.profile_for_code("wald_delica") == "generic"
+    assert client_ocr.profile_for_code("chiba santoku") == "generic"
     print("test_profile_map_matches_dropdown: PASSED")
 
 
 def test_is_client_helpers_are_code_exact():
-    assert eng._is_wald_client({"code": "wald_delica", "name_ja": "ワルドデリカ"})
-    assert not eng._is_wald_client({"code": "greenwald", "name_ja": "グリーンワルド"})
+    assert eng._is_wald_client({"code": "worlddelica", "name_ja": "ワールドデリカ"})
+    assert not eng._is_wald_client({"code": "wald_delica", "name_ja": "ワルドデリカ"})
+    assert not eng._is_wald_client({"code": "greenwald", "name_ja": "グリーンワルド様"})
+    assert not eng._is_wald_client({"code": "national", "name_ja": "ナショナル麻布"})
+
+    assert eng._is_greenwald_client({"code": "greenwald", "name_ja": "グリーンワルド様"})
+    assert not eng._is_greenwald_client({"code": "worlddelica"})
+
+    assert eng._is_santoku_client({"code": "santoku", "name_ja": "三徳"})
+    assert not eng._is_santoku_client({"code": "chiba santoku", "name_ja": "千葉_群馬週間発注書"})
+    assert not eng._is_santoku_client({"code": "greenwald"})
 
     assert eng._is_haibukiya_client({"code": "haibukiya"})
     assert eng._is_haibukiya_client({"code": "national"})
-    assert not eng._is_haibukiya_client({"code": "greenwald", "name_ja": "ナショナルっぽい名前"})
 
     assert eng._is_rosen_client({"code": "rosen"})
-    assert not eng._is_rosen_client({"code": "greenwald"})
+    assert not eng._is_rosen_client({"code": "haibukiya"})
 
     assert eng._is_joso_client({"code": "joso"})
     print("test_is_client_helpers_are_code_exact: PASSED")
@@ -72,13 +86,15 @@ def test_is_client_helpers_are_code_exact():
 
 def test_router_runs_only_matching_profile():
     """Selected generic clients must not receive custom sheets from other extractors."""
-    for code in ("greenwald", "props_japan", "sanchoku", "fusui_project"):
+    for code in ("props_japan", "sanchoku", "fusui_project"):
         out = _empty_output()
         # Seed text that would tempt every heuristic.
-        out["fused_text"] = "灰吹屋 ワルドデリカ 常総生協 ローゼン 品目 JAN 栽培 デリカフーズ 商品名 日曜日"
+        out["fused_text"] = "灰吹屋 ワールドデリカ 常総生協 ローゼン 品目 JAN 栽培 デリカフーズ 商品名 日曜日"
         out["paddle"]["full_text"] = out["fused_text"]
         eng._attach_client_specific_sheets(out, {"code": code, "name_ja": code})
         assert "wald_extracted_rows" not in out, code
+        assert "greenwald_extracted_rows" not in out, code
+        assert "santoku_extracted_rows" not in out, code
         assert "haibukiya_extracted_rows" not in out, code
         assert "rosen_extracted_rows" not in out, code
         sheets = out.get("custom_sheets") or []
@@ -86,16 +102,22 @@ def test_router_runs_only_matching_profile():
 
     # Rosen selected → only Rosen path (empty lines → no sheet, but no other extractors).
     out = _empty_output()
-    out["fused_text"] = "ローゼン 灰吹屋 ワルドデリカ"
+    out["fused_text"] = "ローゼン 灰吹屋 ワールドデリカ グリーンワルド 三徳"
     eng._attach_client_specific_sheets(out, {"code": "rosen", "name_ja": "ローゼン"})
     assert "haibukiya_extracted_rows" not in out
     assert "wald_extracted_rows" not in out
+    assert "greenwald_extracted_rows" not in out
+    assert "santoku_extracted_rows" not in out
     print("test_router_runs_only_matching_profile: PASSED")
 
 
 def test_db_helpers_match_profiles():
-    assert db._client_is_wald({"code": "wald_delica"})
-    assert not db._client_is_wald({"code": "greenwald"})
+    assert db._client_is_wald({"code": "worlddelica"})
+    assert not db._client_is_wald({"code": "wald_delica"})
+    assert db._client_is_greenwald({"code": "greenwald"})
+    assert not db._client_is_greenwald({"code": "worlddelica"})
+    assert db._client_is_santoku({"code": "santoku"})
+    assert not db._client_is_santoku({"code": "chiba santoku"})
     assert db._client_is_haibukiya({"code": "national"})
     assert db._client_is_haibukiya({"code": "haibukiya"})
     assert db._client_is_rosen({"code": "rosen"})
@@ -104,12 +126,18 @@ def test_db_helpers_match_profiles():
 
 def test_should_extract_respects_selected_client():
     # Selected wrong client → False even if text looks like the form.
-    text = "灰吹屋 品目 JAN 栽培区分 ワルドデリカ デリカフーズ 商品名 日曜日 ローゼン 入り数 原価"
+    text = "灰吹屋 品目 JAN 栽培区分 ワールドデリカ デリカフーズ 商品名 日曜日 ローゼン 入り数 原価 グリーンワルド ケース数 価格 三徳"
     assert not eng._should_extract_haibukiya({"code": "rosen"}, text)
     assert not eng._should_extract_wald({"code": "rosen"}, text)
+    assert not eng._should_extract_greenwald({"code": "rosen"}, text)
+    assert not eng._should_extract_santoku({"code": "rosen"}, text)
     assert eng._should_extract_haibukiya({"code": "haibukiya"}, text)
-    assert eng._should_extract_wald({"code": "wald_delica"}, text)
-    assert not eng._should_extract_wald({"code": "greenwald"}, text)
+    assert eng._should_extract_wald({"code": "worlddelica"}, text)
+    assert not eng._should_extract_wald({"code": "wald_delica"}, text)
+    assert eng._should_extract_greenwald({"code": "greenwald"}, text)
+    assert not eng._should_extract_greenwald({"code": "worlddelica"}, text)
+    assert eng._should_extract_santoku({"code": "santoku"}, text)
+    assert not eng._should_extract_santoku({"code": "chiba santoku"}, text)
     assert eng._should_extract_rosen({"code": "rosen"}, text)
     assert not eng._should_extract_rosen({"code": "haibukiya"}, text)
     print("test_should_extract_respects_selected_client: PASSED")

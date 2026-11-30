@@ -2,12 +2,14 @@
 Per-client OCR routing — exact `code` only when a client is selected.
 
 Dropdown codes (UI):
-  greenwald, national, props_japan, rosen, wald_delica, haibukiya,
-  sanchoku, joso, fusui_project
+  national, props_japan, rosen, worlddelica, greenwald, santoku,
+  haibukiya, sanchoku, joso, fusui_project
 
 Profiles:
   haibukiya_layout — haibukiya + national (shared 品目…備考 + date/変更 sheet)
-  wald             — wald_delica
+  wald             — worlddelica
+  greenwald        — greenwald (商品名|規格|入数|ケース数|価格CS|合計)
+  santoku          — santoku (商品名|産地|規格|MM/DD…|総計)
   rosen            — rosen (商品コード|商品名|入り数|原価|総数|dates; skip 特売/金額)
   joso             — joso
   fusui            — fusui_project (商品コード|商品名|規格数量|C/S入数|数量|単価|金額)
@@ -25,13 +27,13 @@ CLIENT_OCR_PROFILES: dict[str, str] = {
     "haibukiya": "haibukiya_layout",
     "national": "haibukiya_layout",
     "national_azabu": "haibukiya_layout",
-    "wald_delica": "wald",
-    "worlddelica": "wald",  # alias only; not in dropdown
+    "worlddelica": "wald",  # ワールドデリカ weekly-sheet OCR
+    "greenwald": "greenwald",  # グリーンワルド様 order sheet
+    "santoku": "santoku",  # 三徳 weekly sheet
     "rosen": "rosen",
     "joso": "joso",
     "jososeikyo": "joso",
     # Explicit generic — listed so tests/docs stay complete.
-    "greenwald": "generic",
     "props_japan": "generic",
     "sanchoku": "generic",
     "fusui_project": "fusui",

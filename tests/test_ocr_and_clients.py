@@ -51,6 +51,5 @@ def test_client_detection_fusui_project():
 if __name__ == "__main__":
     test_deepseek_cpu_fallback()
     test_client_detection_national()
-    test_client_detection_chiba_santoku()
     test_client_detection_fusui_project()
-    print("ALL 4 TESTS PASSED PERFECTLY!")
+    print("ALL 3 TESTS PASSED PERFECTLY!")
