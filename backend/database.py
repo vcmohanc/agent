@@ -272,25 +272,6 @@ def _create_tables():
                 REFERENCES ocr_jobs (job_id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """,
-        # Product Master table
-        """
-        CREATE TABLE IF NOT EXISTS ocr_products (
-            id           INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            product_code VARCHAR(64)   NOT NULL UNIQUE,
-            name_ja      VARCHAR(255)  NOT NULL,
-            name_en      VARCHAR(255)  NULL,
-            spec         VARCHAR(128)  NULL,
-            unit_price   DECIMAL(12,2) NULL,
-            client_id    INT UNSIGNED  NULL,
-            created_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP
-                                       ON UPDATE CURRENT_TIMESTAMP,
-            INDEX idx_code   (product_code),
-            INDEX idx_client (client_id),
-            CONSTRAINT fk_product_client FOREIGN KEY (client_id)
-                REFERENCES ocr_clients (id) ON DELETE SET NULL
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-        """,
         # Authentication: Users table
         """
         CREATE TABLE IF NOT EXISTS ocr_users (
@@ -341,7 +322,6 @@ def _create_tables():
         cur = con.cursor()
         for stmt in ddl:
             cur.execute(stmt)
-        _seed_products(cur)
         _seed_default_admin(cur)
         _seed_default_settings(cur)
         cur.close()
@@ -1907,6 +1887,7 @@ def _migrate():
     """Add new columns/constraints to existing tables and seed clients."""
     with _get_connection() as con:
         cur = con.cursor()
+        cur.execute("DROP TABLE IF EXISTS ocr_products")
         if not _column_exists(cur, "ocr_jobs", "result_json"):
             cur.execute("ALTER TABLE ocr_jobs ADD COLUMN result_json LONGTEXT NULL")
         if not _column_exists(cur, "ocr_jobs", "client_id"):
@@ -1915,8 +1896,6 @@ def _migrate():
             cur.execute("ALTER TABLE ocr_jobs ADD INDEX idx_client (client_id)")
         if not _index_exists(cur, "ocr_jobs", "idx_client_created"):
             cur.execute("ALTER TABLE ocr_jobs ADD INDEX idx_client_created (client_id, created_at)")
-        if not _index_exists(cur, "ocr_products", "idx_client_id"):
-            cur.execute("ALTER TABLE ocr_products ADD INDEX idx_client_id (client_id, id)")
         if not _constraint_exists(cur, "ocr_jobs", "fk_job_client"):
             cur.execute(
                 """
@@ -1967,13 +1946,6 @@ def _migrate():
         cur.execute(
             """
             UPDATE ocr_jobs
-               SET client_id = (SELECT id FROM ocr_clients WHERE code = 'worlddelica' LIMIT 1)
-             WHERE client_id = (SELECT id FROM ocr_clients WHERE code = 'wald_delica' LIMIT 1)
-            """
-        )
-        cur.execute(
-            """
-            UPDATE ocr_products
                SET client_id = (SELECT id FROM ocr_clients WHERE code = 'worlddelica' LIMIT 1)
              WHERE client_id = (SELECT id FROM ocr_clients WHERE code = 'wald_delica' LIMIT 1)
             """
@@ -2327,146 +2299,6 @@ def _update_job_status(job_id: str, status: str):
             (status, datetime.utcnow(), job_id),
         )
         cur.close()
-
-
-# ---------------------------------------------------------------------------
-# Product Master CRUD
-# ---------------------------------------------------------------------------
-
-def _seed_products(cur):
-    """Seed initial sample product if table is empty."""
-    try:
-        cur.execute("SELECT COUNT(*) FROM ocr_products")
-        row = cur.fetchone()
-        if row and row[0] == 0:
-            cur.execute(
-                """
-                INSERT INTO ocr_products
-                    (product_code, name_ja, name_en, spec, unit_price, client_id)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                """,
-                ("1029510171", "有機青じそ", "Organic Shiso", "10枚 P", 125.00, 10),
-            )
-            logger.info("Seeded initial product 1029510171 into ocr_products")
-    except Exception as exc:
-        logger.warning("Could not seed products: %s", exc)
-
-
-def list_products(limit: int = 500, offset: int = 0, client_id: Optional[int] = None, query: Optional[str] = None) -> list:
-    """Return all products from `ocr_products` joined with client info."""
-    if not is_connected():
-        return []
-    try:
-        with _get_connection() as con:
-            cur = con.cursor(dictionary=True)
-            sql = """
-                SELECT p.id, p.product_code, p.name_ja, p.name_en, p.spec, p.unit_price,
-                       p.client_id, c.code AS client_code, c.name_ja AS client_name_ja, c.name_en AS client_name_en,
-                       c.header_row AS client_header_row, c.heading_columns AS client_heading_columns,
-                       p.created_at, p.updated_at
-                  FROM ocr_products p
-             LEFT JOIN ocr_clients c ON p.client_id = c.id
-                 WHERE 1=1
-            """
-            params = []
-            if client_id is not None:
-                sql += " AND p.client_id = %s"
-                params.append(client_id)
-            if query and query.strip():
-                q = f"%{query.strip()}%"
-                sql += " AND (p.product_code LIKE %s OR p.name_ja LIKE %s OR p.name_en LIKE %s OR p.spec LIKE %s)"
-                params.extend([q, q, q, q])
-            sql += " ORDER BY p.id DESC LIMIT %s OFFSET %s"
-            params.extend([limit, offset])
-            cur.execute(sql, tuple(params))
-            rows = cur.fetchall()
-            cur.close()
-            for r in rows:
-                if r.get("unit_price") is not None:
-                    r["unit_price"] = float(r["unit_price"])
-            return rows
-    except Exception as exc:
-        logger.error("DB list_products failed: %s", exc)
-        return []
-
-
-def get_product(product_id: int) -> Optional[dict]:
-    """Retrieve a single product by ID."""
-    if not is_connected():
-        return None
-    try:
-        with _get_connection() as con:
-            cur = con.cursor(dictionary=True)
-            cur.execute(
-                """
-                SELECT p.id, p.product_code, p.name_ja, p.name_en, p.spec, p.unit_price,
-                       p.client_id, c.code AS client_code, c.name_ja AS client_name_ja, c.name_en AS client_name_en,
-                       c.header_row AS client_header_row, c.heading_columns AS client_heading_columns,
-                       p.created_at, p.updated_at
-                  FROM ocr_products p
-             LEFT JOIN ocr_clients c ON p.client_id = c.id
-                 WHERE p.id = %s
-                """,
-                (product_id,),
-            )
-            row = cur.fetchone()
-            cur.close()
-            if row and row.get("unit_price") is not None:
-                row["unit_price"] = float(row["unit_price"])
-            return row
-    except Exception as exc:
-        logger.error("DB get_product failed: %s", exc)
-        return None
-
-
-def create_product(product_code: str, name_ja: str, name_en: str = "", spec: str = "", unit_price: Optional[float] = None, client_id: Optional[int] = None) -> dict:
-    """Insert a new product into ocr_products."""
-    with _get_connection() as con:
-        cur = con.cursor()
-        cur.execute(
-            """
-            INSERT INTO ocr_products
-                (product_code, name_ja, name_en, spec, unit_price, client_id)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            """,
-            (product_code.strip(), name_ja.strip(), (name_en or "").strip(), (spec or "").strip(), unit_price, client_id),
-        )
-        new_id = cur.lastrowid
-        cur.close()
-    return get_product(new_id) or {"id": new_id, "product_code": product_code, "name_ja": name_ja}
-
-
-def update_product(product_id: int, product_code: str, name_ja: str, name_en: str = "", spec: str = "", unit_price: Optional[float] = None, client_id: Optional[int] = None) -> bool:
-    """Update an existing product."""
-    with _get_connection() as con:
-        cur = con.cursor()
-        cur.execute(
-            """
-            UPDATE ocr_products
-               SET product_code = %s,
-                   name_ja      = %s,
-                   name_en      = %s,
-                   spec         = %s,
-                   unit_price   = %s,
-                   client_id    = %s,
-                   updated_at   = %s
-             WHERE id = %s
-            """,
-            (product_code.strip(), name_ja.strip(), (name_en or "").strip(), (spec or "").strip(), unit_price, client_id, datetime.utcnow(), product_id),
-        )
-        affected = cur.rowcount
-        cur.close()
-    return affected > 0
-
-
-def delete_product(product_id: int) -> bool:
-    """Delete a product by ID."""
-    with _get_connection() as con:
-        cur = con.cursor()
-        cur.execute("DELETE FROM ocr_products WHERE id = %s", (product_id,))
-        affected = cur.rowcount
-        cur.close()
-    return affected > 0
 
 
 # ---------------------------------------------------------------------------
