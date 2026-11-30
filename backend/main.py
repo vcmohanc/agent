@@ -57,8 +57,12 @@ ALLOWED_EXTENSIONS = {
 }
 MAX_FILE_SIZE_MB = 50
 MAX_QUEUED_JOBS = int(os.getenv("MAX_QUEUED_JOBS", "20"))
-REQUIRE_AUTH = os.getenv("REQUIRE_AUTH", "false").strip().lower() in ("true", "1", "yes")
 ENVIRONMENT  = os.getenv("ENVIRONMENT", "development").strip().lower()
+IS_PRODUCTION = ENVIRONMENT == "production"
+# Auth is always enforced on protected routes. REQUIRE_AUTH is retained as an
+# explicit operator switch: production forces it on (fail-closed).
+_require_auth_env = os.getenv("REQUIRE_AUTH", "false").strip().lower() in ("true", "1", "yes")
+REQUIRE_AUTH = True if IS_PRODUCTION else _require_auth_env
 OCR_API_KEY  = os.getenv("OCR_API_KEY", "").strip()
 
 _raw_proxies = os.getenv("TRUSTED_PROXIES", "").strip()
@@ -73,10 +77,58 @@ if _raw_origins == "*":
 else:
     CORS_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
+_WEAK_DB_PASSWORDS = frozenset({"", "ocrpassword", "rootpassword", "password", "changeme"})
+
+
+def validate_runtime_config() -> None:
+    """Fail-closed production checks. Safe to call from startup and tests."""
+    if not IS_PRODUCTION:
+        return
+    if CORS_ORIGINS == ["*"] or "*" in CORS_ORIGINS:
+        raise db.ConfigurationError(
+            "CORS_ORIGINS=* is forbidden when ENVIRONMENT=production. "
+            "Set explicit origin URLs (comma-separated)."
+        )
+    if not REQUIRE_AUTH:
+        raise db.ConfigurationError(
+            "REQUIRE_AUTH cannot be disabled when ENVIRONMENT=production."
+        )
+    mysql_password = os.getenv("MYSQL_PASSWORD", "").strip()
+    if mysql_password in _WEAK_DB_PASSWORDS:
+        raise db.ConfigurationError(
+            "MYSQL_PASSWORD must be set to a strong unique value in production "
+            "(weak/default passwords are rejected)."
+        )
+    admin_password = os.getenv("ADMIN_PASSWORD", "").strip()
+    # ADMIN_PASSWORD is mandatory whenever production boots with an empty users
+    # table (enforced in db._seed_default_admin). Warn early if unset so ops
+    # notice before first-boot seed runs.
+    if not admin_password:
+        logger.warning(
+            "ADMIN_PASSWORD is unset while ENVIRONMENT=production — startup will "
+            "fail if the users table is empty (first boot)."
+        )
+    elif admin_password == db._INSECURE_DEFAULT_ADMIN_PASSWORD:
+        raise db.ConfigurationError(
+            "ADMIN_PASSWORD must not use the known insecure default in production."
+        )
+
+
+# Validate as early as possible so misconfigured prod never serves traffic.
+# Non-production environments skip these checks (local/dev DX preserved).
+try:
+    validate_runtime_config()
+except db.ConfigurationError as _cfg_exc:
+    logger.error("Fatal configuration error: %s", _cfg_exc)
+    raise SystemExit(f"Fatal configuration error: {_cfg_exc}") from _cfg_exc
+
 app = FastAPI(
     title="Dual-Engine OCR API",
     description="PaddleOCR + Docling + DeepSeek-OCR unified OCR system with MySQL persistence",
     version="2.0.0",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
 )
 
 app.add_middleware(
@@ -95,7 +147,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("X-XSS-Protection", "1; mode=block")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    if request.url.scheme == "https" or request.headers.get("X-Forwarded-Proto") == "https":
+    if _is_https_request(request):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     response.headers.setdefault(
         "Content-Security-Policy",
@@ -154,11 +206,20 @@ SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "43200"))
 
 
 def _is_https_request(request: Request) -> bool:
-    """Detect whether the client connected via HTTPS (directly or behind Caddy/Nginx)."""
+    """Detect HTTPS for Secure cookies / HSTS.
+
+    Direct TLS (`request.url.scheme == https`) always counts. `X-Forwarded-Proto`
+    is honored only when the peer is in TRUSTED_PROXIES (or TRUSTED_PROXIES=all),
+    so clients cannot spoof Secure cookies over plain HTTP. Local HTTP is
+    unchanged — cookies are issued without the Secure flag.
+    """
     if request.url.scheme == "https":
         return True
-    xfp = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
-    return xfp == "https"
+    remote_host = request.client.host if request.client else ""
+    if remote_host in TRUSTED_PROXIES or "all" in TRUSTED_PROXIES:
+        xfp = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+        return xfp == "https"
+    return False
 
 
 def _get_authenticated_user(request: Request) -> Optional[dict]:
@@ -281,14 +342,36 @@ def _prune_jobs():
 
 @app.on_event("startup")
 async def on_startup():
+    # Re-check in case env was mutated after import (tests); production stays fail-closed.
+    validate_runtime_config()
+    if IS_PRODUCTION and not REQUIRE_AUTH:
+        raise db.ConfigurationError(
+            "REQUIRE_AUTH cannot be disabled when ENVIRONMENT=production."
+        )
+
     loop = asyncio.get_event_loop()
-    connected = await loop.run_in_executor(None, db.init_db)
+    try:
+        connected = await loop.run_in_executor(None, db.init_db)
+    except db.ConfigurationError as exc:
+        logger.error("Fatal configuration error during DB init: %s", exc)
+        raise SystemExit(f"Fatal configuration error: {exc}") from exc
+
     if connected:
-        logger.info("MySQL persistence enabled (ocrdatabasedb) — session authentication active")
+        logger.info(
+            "MySQL persistence enabled (ocrdatabasedb) — session authentication active "
+            "(environment=%s require_auth=%s)",
+            ENVIRONMENT,
+            REQUIRE_AUTH,
+        )
         stale = await loop.run_in_executor(None, db.cleanup_stale_jobs, 5)
         if stale:
             logger.info("Marked %d orphaned job(s) as error", stale)
     else:
+        if IS_PRODUCTION:
+            raise SystemExit(
+                "Database connection is required when ENVIRONMENT=production — "
+                "refusing to start without MySQL/MariaDB."
+            )
         logger.warning("MySQL unavailable — authentication and persistence require DB connection")
 
 
