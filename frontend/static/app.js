@@ -4810,6 +4810,11 @@ function _applyClientHeadingToSheet(sheet, client) {
     sheet.clientHeaders = cols.map(c => _formatHeadingWithDate(c, sheet));
   }
   sheet.clientHeadingId = client.id;
+  // Drop the sheet's own column-label row(s) from the body — clientHeaders
+  // already paint the thead (avoids なのはな-style double heading).
+  if (Array.isArray(sheet.rows) && sheet.rows.length) {
+    _stripBodyHeaderDupRows(sheet);
+  }
   _markXlsDirty(true);
   _renderXlsGrid(sheet);
   _updateXlsClientBarUI();
@@ -4854,12 +4859,142 @@ function _parseMdToRows(md) {
   return rows;
 }
 
+/** Normalize a cell for header-dup comparison (strip spaces + punctuation). */
+function _normHeaderDupCell(s) {
+  return String(s || '')
+    .replace(/[　\s]/g, '')
+    .replace(/[.\uFF0E。･・]/g, '')
+    .toLowerCase();
+}
+
+/** Canonical order-form heading tokens used to spot leaked header rows. */
+const _HEADER_DUP_KEYWORDS = [
+  '注文no', '注文ｎｏ', '注文番号', '特価', '商品名', '品名', '納品日', '納入価格',
+  '仕入価格', '入数', '規格容量', '規格', '総数', 'c/p', 'ｃ／ｐ', '金額', '数量',
+  '単価', '品目', '備考', '伝票番号',
+];
+
+/** True when a data row is really a repeated column-header (double heading). */
+function _rowLooksLikeHeaderDup(row, headerLabels) {
+  if (!row || !Array.isArray(row)) return false;
+  const norm = _normHeaderDupCell;
+  const cells = row.map(c => norm(c)).filter(Boolean);
+  if (cells.length < 2) return false;
+
+  const labelMatch = (cell, label) => {
+    if (!cell || !label) return false;
+    if (cell === label) return true;
+    // Avoid "1" matching "11/2(月)" — only allow substring when both are text-ish.
+    if (cell.length < 2 || label.length < 2) return false;
+    if (/^\d+([.\/\-]\d+)?$/.test(cell)) return false;
+    // Date-like cells are not heading labels by themselves.
+    if (/^\d{1,2}[\/\-]\d{1,2}/.test(cell)) return false;
+    return cell.includes(label) || label.includes(cell);
+  };
+
+  const labels = (headerLabels || []).map(norm).filter(Boolean);
+  if (labels.length >= 2) {
+    let hits = 0;
+    cells.forEach(c => {
+      if (labels.some(h => labelMatch(c, h))) hits++;
+    });
+    if (hits >= Math.min(3, labels.length) && hits >= Math.ceil(cells.length * 0.5)) return true;
+  }
+
+  // Keyword score: なのはな OCR often misaligns header cells vs thead, so
+  // matching exact thead labels can miss — count canonical heading tokens.
+  let kwHits = 0;
+  cells.forEach(c => {
+    if (_HEADER_DUP_KEYWORDS.some(k => c === k || (c.length >= 2 && k.length >= 2 && (c.includes(k) || k.includes(c))))) {
+      kwHits++;
+    }
+  });
+  if (kwHits >= 3) return true;
+
+  // Nanohana / order-form header tokens (注文No + 商品名 is decisive).
+  const joined = cells.join('|');
+  const hasOrder = /注文no|注文ｎｏ|注文番号/.test(joined);
+  const hasName = cells.some(c => c === '商品名' || c === '品名' || c.includes('商品名') || c.includes('品名'));
+  const hasToku = cells.some(c => c === '特価' || c.includes('特価'));
+  const hasSpec = cells.some(c => c === '規格' || c === '規格容量' || c.startsWith('規格'));
+  const hasNohi = cells.some(c => c === '納品日' || c.includes('納品日'));
+  if (hasOrder && hasName) return true;
+  if (hasName && hasToku && (hasSpec || hasNohi)) return true;
+  if (hasOrder && hasToku && hasNohi) return true;
+  return false;
+}
+
+/**
+ * Permanently remove leaked column-label rows from sheet.rows.
+ * When Client Heading paints the thead, the sheet's own label row must not
+ * remain as body row 1 (なのはな double heading).
+ */
+function _stripBodyHeaderDupRows(sheet) {
+  if (!sheet || !Array.isArray(sheet.rows) || sheet.rows.length < 2) return false;
+  const rows = sheet.rows;
+  const labels = [];
+  if (Array.isArray(sheet.clientHeaders)) {
+    sheet.clientHeaders.forEach(h => { if (h != null && String(h).trim()) labels.push(String(h)); });
+  }
+  if (sheet.hasHeader && sheet.headerIdx >= 0 && rows[sheet.headerIdx]) {
+    (rows[sheet.headerIdx] || []).forEach(c => { if (c != null && String(c).trim()) labels.push(String(c)); });
+  }
+  try {
+    const maxCols = Math.max(1, ...rows.map(r => (Array.isArray(r) ? r.length : 0)), (sheet.clientHeaders || []).length);
+    for (let ci = 0; ci < maxCols; ci++) {
+      const h = _resolveSheetColHeading(sheet, ci);
+      if (h) labels.push(h);
+    }
+  } catch (_) { /* resolve may depend on incomplete sheet during boot */ }
+  // Always include canonical tokens so misaligned OCR header rows still match.
+  labels.push('注文No.', '特価', '商品名', '納品日', '納入価格', '入数', '規格容量', '総数', 'C/P');
+
+  const clientHeadingActive = Array.isArray(sheet.clientHeaders)
+    && sheet.clientHeaders.some(h => String(h || '').trim());
+  // Keep the designated header row only when it is the sole thead source
+  // (no clientHeaders overlay). Otherwise splice it out too.
+  const keepHeaderIdx = !clientHeadingActive
+    && sheet.hasHeader && sheet.headerIdx >= 0;
+
+  const toRemove = [];
+  rows.forEach((row, ri) => {
+    if (keepHeaderIdx && ri === sheet.headerIdx) return;
+    if (_rowLooksLikeHeaderDup(row, labels)) toRemove.push(ri);
+  });
+  if (clientHeadingActive && sheet.hasHeader && sheet.headerIdx >= 0
+      && !toRemove.includes(sheet.headerIdx)
+      && _rowLooksLikeHeaderDup(rows[sheet.headerIdx], labels)) {
+    // Client thead already shows these labels — drop the sheet copy.
+    toRemove.push(sheet.headerIdx);
+  }
+  if (!toRemove.length) return false;
+
+  toRemove.sort((a, b) => b - a);
+  for (const ri of toRemove) {
+    if (ri < 0 || ri >= sheet.rows.length) continue;
+    // Never delete the last remaining row.
+    if (sheet.rows.length <= 1) break;
+    sheet.rows.splice(ri, 1);
+    if (sheet.headerIdx > ri) {
+      sheet.headerIdx -= 1;
+    } else if (sheet.headerIdx === ri) {
+      sheet.headerIdx = -1;
+      sheet.hasHeader = false;
+    }
+  }
+  // With clientHeaders, thead no longer needs a sheet headerIdx.
+  if (clientHeadingActive && sheet.headerIdx < 0) {
+    sheet.hasHeader = false;
+  }
+  return true;
+}
+
 function _detectHeaderRow(rows) {
   if (!rows || rows.length === 0) return -1;
   const HEADER_KEYWORDS = [
     '商品名', '品名', '品目', '規格', '故格', '入数', '入曲', '数量', '単価', '単仙', '金額', '金領',
     '品名・規格', '商品コード', 'コード', '品番', '摘要', '備考',
-    '納品日', '発注日', '注文番号', '伝票番号', '個数', '箱数',
+    '納品日', '発注日', '注文番号', '注文No', '注文Ｎｏ', '特価', '伝票番号', '個数', '箱数',
     'item', 'description', 'qty', 'quantity', 'price', 'amount', 'total'
   ];
 
@@ -5669,6 +5804,7 @@ function _renderHtmlTable(sheet) {
       row[ci] != null ? String(row[ci]) : '');
     const allEmpty = cells.every(c => !c.trim());
     if (allEmpty) return; // skip spacer rows
+    if (_rowLooksLikeHeaderDup(cells, headers)) return;
 
     if (isCategoryRow(cells)) {
       html += `<tr class="html-tbl-category"><td colspan="${maxCols}">${esc(cells[0])}</td></tr>`;
@@ -5715,6 +5851,8 @@ function _renderXlsGrid(sheet) {
   const cellRefEl = document.getElementById('xlsCellRef');
   const cellValEl = document.getElementById('xlsCellVal');
   const statusEl  = document.getElementById('xlsStatusBar');
+  // Permanent splice of leaked heading rows (なのはな double heading) before paint.
+  if (_stripBodyHeaderDupRows(sheet)) _markXlsDirty(true);
   const { rows, hasHeader, headerIdx } = sheet;
   if (!rows || rows.length === 0) { gridWrap.innerHTML = '<div class="xls-loading">No data</div>'; return; }
 
@@ -5825,12 +5963,31 @@ function _renderXlsGrid(sheet) {
   const tbody = document.createElement('tbody');
   const rowNumCells = [];
   const hideHeaderRowInBody = !!(hasHeader && headerIdx >= 0 && headerIdx < rows.length && rows.length > 1);
+  const _headingLabelsForDup = (() => {
+    const out = [];
+    if (Array.isArray(sheet.clientHeaders) && sheet.clientHeaders.some(h => String(h || '').trim())) {
+      sheet.clientHeaders.forEach(h => out.push(String(h ?? '')));
+    }
+    if (hasHeader && headerIdx >= 0 && rows[headerIdx]) {
+      (rows[headerIdx] || []).forEach(c => out.push(String(c ?? '')));
+    }
+    // Prefer visible thead labels so misaligned OCR header rows still match.
+    for (let ci = 0; ci < maxCols; ci++) {
+      const h = _resolveSheetColHeading(sheet, ci);
+      if (h) out.push(h);
+    }
+    out.push('注文No.', '特価', '商品名', '納品日', '納入価格', '入数', '規格容量', '総数', 'C/P');
+    return out;
+  })();
+  const _isHiddenBodyRow = (ri) => {
+    if (ri < 0 || ri >= rows.length) return true;
+    if (hideHeaderRowInBody && headerIdx >= 0 && ri <= headerIdx) return true;
+    return _rowLooksLikeHeaderDup(rows[ri], _headingLabelsForDup);
+  };
 
   function stepRow(fromRi, delta) {
     let nextRi = fromRi + delta;
-    if (hideHeaderRowInBody && nextRi === headerIdx) {
-      nextRi += delta;
-    }
+    while (nextRi >= 0 && nextRi < rows.length && _isHiddenBodyRow(nextRi)) nextRi += delta;
     if (nextRi < 0 || nextRi >= rows.length) return fromRi;
     return nextRi;
   }
@@ -5839,8 +5996,10 @@ function _renderXlsGrid(sheet) {
     if (!rows.length) return;
     ri = Math.max(0, Math.min(rows.length - 1, ri));
     ci = Math.max(0, Math.min(maxCols - 1, ci));
-    if (hideHeaderRowInBody && ri === headerIdx) {
-      ri = headerIdx + 1 < rows.length ? headerIdx + 1 : Math.max(0, headerIdx - 1);
+    while (ri < rows.length && _isHiddenBodyRow(ri)) ri += 1;
+    if (ri >= rows.length) {
+      ri = rows.length - 1;
+      while (ri > 0 && _isHiddenBodyRow(ri)) ri -= 1;
     }
     if (selectedTd) {
       selectedTd.classList.remove('xls-sel');
@@ -6024,7 +6183,8 @@ function _renderXlsGrid(sheet) {
   let visibleRowNum = 0;
   rows.forEach((rowCells, ri) => {
     const isHdr = hasHeader && ri === headerIdx;
-    if (hideHeaderRowInBody && isHdr) return;
+    // Multi-row headers (なのはな) + repeated heading rows: keep out of the body.
+    if (_isHiddenBodyRow(ri)) return;
     if (!isHdr && _applyRowFilter && _shouldHideRow(rowCells)) return;
 
     visibleRowNum += 1;
@@ -7087,6 +7247,8 @@ function _buildClientExtractedSheet(sheets, client) {
   for (let ri = hdrIdx + 1; ri < rows.length; ri++) {
     const outRow = outIndices.map(ci => ci >= 0 ? String(rows[ri][ci] || '') : '');
     if (outRow.every(v => !v.trim())) continue;
+    // Never keep a second copy of the heading row in the body (なのはな double heading).
+    if (_rowLooksLikeHeaderDup(outRow, outHeader)) continue;
 
     // Fill 発注日 from OCR result when the column wasn't in the PDF / cell blank
     if (orderDate && orderDateColIdx >= 0 && !String(outRow[orderDateColIdx] || '').trim()) {
@@ -7304,6 +7466,7 @@ function _buildNanohanaExtractedSheet(sheets) {
       outRow.push(cpVal, qtyVal);
     }
     if (activePairs.length && !anyQty) continue;
+    if (_rowLooksLikeHeaderDup(outRow, lower)) continue;
     outRows.push(outRow);
   }
 
@@ -8453,6 +8616,8 @@ function _applyClientFormattingToTable(origHeaders, bodyRows2D, activeClient, re
   const finalHeaders = Array.from({ length: maxCols }, (_, ci) =>
     enrichedCols[ci] != null ? enrichedCols[ci] : (safeHeaders[ci] || _colLetter(ci))
   );
+  // Strip a repeated heading row that leaked into the body (なのはな double heading).
+  finalBodyRows = finalBodyRows.filter(r => !_rowLooksLikeHeaderDup(r, finalHeaders));
   return { headerCols: finalHeaders, bodyRows: finalBodyRows, isClientFormatted: true, maxCols };
 }
 
