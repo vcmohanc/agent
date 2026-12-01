@@ -35,7 +35,7 @@ shell:
 
 ## Open a MySQL shell in the DB container
 db-shell:
-	docker compose exec db mariadb -u ocruser -pocrpassword ocrdatabasedb
+	docker compose exec db sh -c 'mariadb -u ocruser -p"$$MARIADB_PASSWORD" ocrdatabasedb'
 
 ## Restart the app only (without rebuilding)
 restart:

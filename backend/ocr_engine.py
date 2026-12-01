@@ -18,6 +18,7 @@ import unicodedata
 import logging
 import tempfile
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor as _TPE
 from pathlib import Path
 from typing import Optional
@@ -998,6 +999,32 @@ def _attach_nanohana_sheet(output: dict, client_data: Optional[dict] = None) -> 
     output["nanohana_dates"] = dates
 
 
+_XLSX_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+_XLSX_MAX_COMPRESSION_RATIO = 100
+_XLSX_MAX_ROWS = 50_000
+_XLSX_MAX_COLS = 512
+
+
+def _check_xlsx_budget(file_path: str) -> None:
+    """Reject workbooks whose expansion or sheet extent would exhaust memory when parsed."""
+    import openpyxl
+    with zipfile.ZipFile(file_path) as zf:
+        infos = zf.infolist()
+        if sum(i.file_size for i in infos) > _XLSX_MAX_UNCOMPRESSED_BYTES:
+            raise ValueError("workbook expands beyond the allowed size")
+        for i in infos:
+            if i.compress_size and i.file_size / i.compress_size > _XLSX_MAX_COMPRESSION_RATIO:
+                raise ValueError("workbook compression ratio is too high")
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        for ws in wb.worksheets:
+            for n_rows, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                if n_rows > _XLSX_MAX_ROWS or len(row) > _XLSX_MAX_COLS:
+                    raise ValueError("workbook sheet extent is too large")
+    finally:
+        wb.close()
+
+
 def _excel_process(file_path: str, client_data: Optional[dict] = None) -> dict:
     """Read every sheet of an Excel file; return tables + fused text.
     When client_data is supplied, uses heading_columns to detect header rows
@@ -1014,6 +1041,8 @@ def _excel_process(file_path: str, client_data: Optional[dict] = None) -> dict:
 
     try:
         import pandas as pd
+        if Path(file_path).suffix.lower() in (".xlsx", ".xlsm"):
+            _check_xlsx_budget(file_path)
         xl = pd.ExcelFile(file_path)
         tables, text_parts, custom_sheets = [], [], []
 

@@ -42,11 +42,296 @@ const API_BASE = location.protocol === "file:" ? "http://localhost:8080" : "";
       appShell?.classList.remove('sidebar-expanded');
       if (mainArea) mainArea.scrollTop = 0;
       if (target === 'order') initOrderView();
+      if (target === 'send') initSendView();
       if (target === 'clients') initClientsView();
     });
   });
 
 })();
+
+// ============================================================
+// Send Order view — send saved order_items_<client>
+// Columns adapt to each client's heading format.
+// ============================================================
+let _sendLoaded = false;
+let _sendClients = [];
+let _sendItems = [];
+let _sendColumns = [];
+let _sendSelectedJobs = new Set();
+
+function _sendColSpan() {
+  // checkbox + No. + dynamic cols
+  return 2 + (_sendColumns.length || 1);
+}
+
+async function initSendView() {
+  if (_sendLoaded) {
+    await loadSendItems();
+    return;
+  }
+  _sendLoaded = true;
+  const tbody = document.getElementById('sendSheetBody');
+  if (tbody) tbody.innerHTML = `<tr><td colspan="${_sendColSpan()}" class="sheet-loading">読み込み中…</td></tr>`;
+  try {
+    const res = await dbFetch('/api/db/clients');
+    _sendClients = res.ok ? await res.json() : [];
+  } catch {
+    _sendClients = [];
+  }
+  const sel = document.getElementById('sendClientFilter');
+  if (sel) {
+    const preferred = _sendClients.find(c => c.code === 'haibukiya') || _sendClients[0];
+    sel.innerHTML = '<option value="">取引先を選択…</option>' +
+      _sendClients.map(c =>
+        `<option value="${esc(c.code)}" data-id="${c.id}">${esc(c.name_ja)}${c.name_en ? ' / ' + esc(c.name_en) : ''}</option>`
+      ).join('');
+    if (preferred) sel.value = preferred.code;
+  }
+  await loadSendItems();
+}
+
+async function loadSendItems() {
+  const code = document.getElementById('sendClientFilter')?.value || '';
+  const status = document.getElementById('sendStatusFilter')?.value || 'pending';
+  const tbody = document.getElementById('sendSheetBody');
+  const countEl = document.getElementById('sendRowCount');
+  const sendBtn = document.getElementById('sendOrderBtn');
+  _sendSelectedJobs.clear();
+  updateSendBulkUI();
+  if (!code) {
+    _sendColumns = [];
+    _sendItems = [];
+    _renderSendHeader();
+    if (tbody) tbody.innerHTML = `<tr><td colspan="${_sendColSpan()}" class="sheet-empty">取引先を選択してください。</td></tr>`;
+    if (countEl) countEl.textContent = '0 件';
+    if (sendBtn) sendBtn.disabled = true;
+    return;
+  }
+  if (tbody) tbody.innerHTML = `<tr><td colspan="${_sendColSpan()}" class="sheet-loading">読み込み中…</td></tr>`;
+  try {
+    const res = await dbFetch(
+      `/api/db/order-items?client_code=${encodeURIComponent(code)}&status=${encodeURIComponent(status)}&limit=500`
+    );
+    if (!res.ok) throw new Error('読み込みに失敗しました');
+    const payload = await res.json();
+    // Backward compatible: array OR {columns, items}
+    if (Array.isArray(payload)) {
+      _sendItems = payload;
+      _sendColumns = _fallbackSendColumns(code);
+    } else {
+      _sendItems = Array.isArray(payload.items) ? payload.items : [];
+      _sendColumns = Array.isArray(payload.columns) && payload.columns.length
+        ? payload.columns
+        : _fallbackSendColumns(code);
+    }
+  } catch (e) {
+    _sendItems = [];
+    _sendColumns = _fallbackSendColumns(code);
+    _renderSendHeader();
+    if (tbody) tbody.innerHTML = `<tr><td colspan="${_sendColSpan()}" class="sheet-empty">${esc(e.message || 'エラー')}</td></tr>`;
+    if (countEl) countEl.textContent = '0 件';
+    return;
+  }
+  renderSendSheet();
+}
+
+function _fallbackSendColumns(code) {
+  const client = _sendClients.find(c => c.code === code);
+  if (code === 'haibukiya' || code === 'national') {
+    return [
+      { key: 'item_name', label: '品目' },
+      { key: 'origin', label: '産地' },
+      { key: 'cultivation', label: '栽培区分' },
+      { key: 'spec_pack', label: '規格・入数' },
+      { key: 'price_per_pack', label: '単価/p（税別）' },
+      { key: 'price_per_case', label: '単価/cs' },
+      { key: 'jan_code', label: 'JANコード' },
+      { key: 'remarks', label: '備考' },
+      { key: 'week_start', label: '週開始' },
+      { key: 'daily_qty', label: '数量(日別)', format: 'daily_qty' },
+    ];
+  }
+  const raw = (client && client.heading_columns) || '';
+  const parts = String(raw).split(/[,、\n\t|]+/).map(s => s.trim()).filter(Boolean);
+  if (parts.length) return parts.map(h => ({ key: h, label: h }));
+  return [{ key: 'item_name', label: '品目' }, { key: '商品名', label: '商品名' }];
+}
+
+function _formatDailyQty(daily) {
+  if (!daily) return '—';
+  let arr = daily;
+  if (typeof daily === 'string') {
+    try { arr = JSON.parse(daily); } catch { return esc(daily); }
+  }
+  if (!Array.isArray(arr) || !arr.length) return '—';
+  return arr
+    .filter(d => d && (d.qty != null || d.change_qty != null))
+    .map(d => {
+      const day = (d.date || '').slice(5).replace('-', '/');
+      const wd = d.weekday ? `(${d.weekday})` : '';
+      const q = d.qty != null ? d.qty : '';
+      const ch = d.change_qty != null ? `→${d.change_qty}` : '';
+      return `${day}${wd}:${q}${ch}`;
+    })
+    .join(' / ') || '—';
+}
+
+function _sendCellValue(it, col) {
+  const key = col.key;
+  let v = it[key];
+  if ((v == null || v === '') && key === 'item_name') {
+    v = it['品目'] || it['商品名'] || it['品名'];
+  }
+  if (col.format === 'daily_qty') return _formatDailyQty(v);
+  if (v != null && typeof v === 'object') {
+    try { return esc(JSON.stringify(v)); } catch { return '—'; }
+  }
+  if (v == null || v === '') return '—';
+  return esc(String(v));
+}
+
+function _renderSendHeader() {
+  const thead = document.querySelector('#sendSheet thead tr');
+  if (!thead) return;
+  const cols = _sendColumns || [];
+  thead.innerHTML =
+    `<th style="width:32px"><input type="checkbox" id="sendSelectAll" title="すべて選択"></th>` +
+    `<th style="width:40px">No.</th>` +
+    cols.map(c => `<th title="${esc(c.key)}">${esc(c.label || c.key)}</th>`).join('');
+  document.getElementById('sendSelectAll')?.addEventListener('change', e => {
+    const on = !!e.target.checked;
+    _sendItems.forEach(it => {
+      if (it.sent_at) return;
+      if (on) _sendSelectedJobs.add(it.job_id);
+      else _sendSelectedJobs.delete(it.job_id);
+    });
+    renderSendSheet();
+  });
+}
+
+function renderSendSheet() {
+  _renderSendHeader();
+  const tbody = document.getElementById('sendSheetBody');
+  const countEl = document.getElementById('sendRowCount');
+  const span = _sendColSpan();
+  if (countEl) countEl.textContent = `${_sendItems.length} 件`;
+  if (!tbody) return;
+  if (!_sendItems.length) {
+    tbody.innerHTML = `<tr><td colspan="${span}" class="sheet-empty">明細がありません。</td></tr>`;
+    updateSendBulkUI();
+    return;
+  }
+  const cols = _sendColumns || [];
+  tbody.innerHTML = _sendItems.map((it, idx) => {
+    const jobId = it.job_id || '';
+    const checked = _sendSelectedJobs.has(jobId) ? 'checked' : '';
+    const dataCells = cols.map(c => {
+      const cls = c.format === 'daily_qty' ? ' style="font-size:11px;white-space:nowrap"' : '';
+      return `<td${cls}>${_sendCellValue(it, c)}</td>`;
+    }).join('');
+    return `<tr data-job-id="${esc(jobId)}">
+      <td class="col-check"><input type="checkbox" class="send-row-chk" data-job-id="${esc(jobId)}" ${checked} ${it.sent_at ? 'disabled' : ''} /></td>
+      <td class="col-no">${idx + 1}</td>
+      ${dataCells}
+    </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('.send-row-chk').forEach(chk => {
+    chk.addEventListener('change', () => {
+      const id = chk.dataset.jobId;
+      if (chk.checked) _sendSelectedJobs.add(id);
+      else _sendSelectedJobs.delete(id);
+      updateSendBulkUI();
+    });
+  });
+  updateSendBulkUI();
+}
+
+function updateSendBulkUI() {
+  const bar = document.getElementById('sendBulkBar');
+  const count = document.getElementById('sendBulkCount');
+  const sendBtn = document.getElementById('sendOrderBtn');
+  const n = _sendSelectedJobs.size;
+  if (count) count.textContent = String(n);
+  if (bar) bar.classList.toggle('hidden', n === 0);
+  if (sendBtn) sendBtn.disabled = n === 0;
+  const selectAll = document.getElementById('sendSelectAll');
+  if (selectAll) {
+    const pending = _sendItems.filter(it => !it.sent_at);
+    const checkedPending = pending.filter(it => _sendSelectedJobs.has(it.job_id)).length;
+    selectAll.checked = pending.length > 0 && checkedPending === pending.length;
+    selectAll.indeterminate = checkedPending > 0 && checkedPending < pending.length;
+  }
+}
+
+document.getElementById('sendClientFilter')?.addEventListener('change', () => {
+  _sendSelectedJobs.clear();
+  loadSendItems();
+});
+document.getElementById('sendStatusFilter')?.addEventListener('change', () => {
+  _sendSelectedJobs.clear();
+  loadSendItems();
+});
+document.getElementById('sendRefreshBtn')?.addEventListener('click', () => loadSendItems());
+document.getElementById('sendBulkClearBtn')?.addEventListener('click', () => {
+  _sendSelectedJobs.clear();
+  renderSendSheet();
+});
+document.getElementById('sendOrderBtn')?.addEventListener('click', async () => {
+  const sel = document.getElementById('sendClientFilter');
+  const code = sel?.value || '';
+  const opt = sel?.selectedOptions?.[0];
+  const clientId = opt ? Number(opt.dataset.id || 0) : 0;
+  const jobIds = Array.from(_sendSelectedJobs);
+  if (!clientId || !jobIds.length) {
+    showToast('取引先と送信対象を選択してください', true);
+    return;
+  }
+  const clientLabel = opt?.textContent || code;
+  if (!(await showConfirmToast(`${clientLabel}\n選択した ${jobIds.length} 件の発注を送信しますか？`))) return;
+  const btn = document.getElementById('sendOrderBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '送信中…'; }
+  try {
+    const r = await dbFetch('/api/db/order-items/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: clientId, job_ids: jobIds, note: '' }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || '送信に失敗しました');
+    showToast(body.message || `${body.item_count || 0} 件を送信しました`);
+    // CSV uses this client's display columns
+    if (Array.isArray(body.items) && body.items.length) {
+      const colKeys = (_sendColumns || []).map(c => c.key);
+      const headers = ['job_id', 'row_no', ...colKeys];
+      const labels = ['job_id', 'row_no', ...(_sendColumns || []).map(c => c.label || c.key)];
+      const lines = [labels.map(h => `"${String(h).replace(/"/g, '""')}"`).join(',')];
+      body.items.forEach(it => {
+        lines.push(headers.map(h => {
+          let v = it[h];
+          if (v != null && typeof v === 'object') v = JSON.stringify(v);
+          const s = v == null ? '' : String(v);
+          return `"${s.replace(/"/g, '""')}"`;
+        }).join(','));
+      });
+      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = Object.assign(document.createElement('a'), {
+        href: url,
+        download: `order_send_${code}_${(body.batch_id || '').slice(0, 8)}.csv`,
+      });
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+    _sendSelectedJobs.clear();
+    await loadSendItems();
+  } catch (e) {
+    showToast('送信失敗: ' + e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '📤 発注送信'; }
+    updateSendBulkUI();
+  }
+});
 
 // ============================================================
 // Order view — Excel-style spreadsheet (all clients)
@@ -360,7 +645,7 @@ function renderOrderSheet() {
   tbody.querySelectorAll('tr[data-job-id]').forEach(tr => {
     tr.addEventListener('click', e => {
       if (e.target.closest('.preview-btn, .order-del-btn, .col-check, .order-row-chk')) return;
-      openOrderPreview(tr.dataset.jobId, tr.dataset.filename);
+      openOrderPreview(tr.dataset.jobId, tr.dataset.filename, { fromOrderList: true });
     });
   });
   tbody.querySelectorAll('.order-row-chk').forEach(chk => {
@@ -374,7 +659,10 @@ function renderOrderSheet() {
     });
   });
   tbody.querySelectorAll('.preview-btn').forEach(btn => {
-    btn.addEventListener('click', e => { e.stopPropagation(); openOrderPreview(btn.dataset.jobId, btn.dataset.filename); });
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      openOrderPreview(btn.dataset.jobId, btn.dataset.filename, { fromOrderList: true });
+    });
   });
   tbody.querySelectorAll('.order-del-btn').forEach(btn => {
     btn.addEventListener('click', e => {
@@ -973,6 +1261,111 @@ let _xlsActiveSheet = 0;
 let _xlsSheets = [];
 let _xlsJobId = null;
 let _xlsResult = null;
+// When true (opened from 発注一覧), hide the Client Heading bar (A/B/C chips + apply/save/customize).
+let _xlsHideClientHeadingBar = false;
+
+function _setXlsClientHeadingBarVisible(visible) {
+  const bar = document.getElementById('xlsClientHeadingBar');
+  const modal = document.getElementById('xlsModal');
+  // Always keep the client-format bar available so Save can target order_items_<code>.
+  // fromOrderList only hides chips / apply / customize (via CSS on .xls-from-order-list).
+  if (modal) modal.classList.toggle('xls-from-order-list', !!_xlsHideClientHeadingBar);
+  if (!bar) return;
+  if (!visible && !_xlsHideClientHeadingBar) {
+    bar.classList.add('xls-client-bar-hidden');
+    bar.style.display = 'none';
+  } else {
+    bar.classList.remove('xls-client-bar-hidden');
+    bar.style.display = '';
+  }
+}
+
+/** True for haibukiya-style date headers: 11/9（月） / 11/9（月）変更 */
+function _isHaiDateHeader(label) {
+  const s = String(label || '').trim();
+  return /^\d{1,2}\s*[/／月]\s*\d{1,2}/.test(s);
+}
+
+function _isBlankOrderCell(val) {
+  const s = String(val ?? '').trim();
+  return !s || s === '-' || s === '—' || s === '－' || s === '・';
+}
+
+/** Drop date/変更 columns that are empty in every row before DB save. */
+function _stripEmptyDateColumnsFromRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) return rows || [];
+  const dateKeys = [];
+  const seen = new Set();
+  rows.forEach(row => {
+    Object.keys(row || {}).forEach(k => {
+      if (seen.has(k)) return;
+      if (_isHaiDateHeader(k)) {
+        seen.add(k);
+        dateKeys.push(k);
+      }
+    });
+  });
+  const keep = new Set(
+    dateKeys.filter(k => rows.some(r => !_isBlankOrderCell(r?.[k])))
+  );
+  return rows.map(row => {
+    const out = {};
+    Object.keys(row || {}).forEach(k => {
+      if (_isHaiDateHeader(k)) {
+        if (!keep.has(k)) return;
+        if (_isBlankOrderCell(row[k])) return;
+      }
+      out[k] = row[k];
+    });
+    return out;
+  });
+}
+
+/** Build order_items row dicts from the active spreadsheet sheet + column headers. */
+function _buildOrderItemRowsFromSheet(sheet) {
+  if (!sheet || !Array.isArray(sheet.rows) || sheet.rows.length === 0) return [];
+  let headers = [];
+  let startRow = 0;
+  if (Array.isArray(sheet.clientHeaders) && sheet.clientHeaders.length > 0) {
+    headers = sheet.clientHeaders.map(h => String(h ?? '').trim());
+    startRow = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx + 1 : 0;
+  } else if (sheet.hasHeader && sheet.headerIdx >= 0 && sheet.headerIdx < sheet.rows.length) {
+    headers = (sheet.rows[sheet.headerIdx] || []).map(c => String(c ?? '').trim());
+    startRow = sheet.headerIdx + 1;
+  } else if (Array.isArray(sheet.customHeaders) && sheet.customHeaders.length > 0) {
+    headers = sheet.customHeaders.map(h => String(h ?? '').trim());
+    startRow = 0;
+  } else {
+    return [];
+  }
+  while (headers.length && !headers[headers.length - 1]) headers.pop();
+  if (!headers.length) return [];
+
+  const out = [];
+  for (let i = startRow; i < sheet.rows.length; i++) {
+    const r = sheet.rows[i] || [];
+    const dict = {};
+    let any = false;
+    const maxCi = Math.max(headers.length, r.length);
+    for (let ci = 0; ci < maxCi; ci++) {
+      const key = (ci < headers.length && headers[ci]) ? headers[ci] : `col_${ci}`;
+      const val = r[ci] != null ? String(r[ci]) : '';
+      dict[key] = val;
+      if (val.trim()) any = true;
+    }
+    if (any) out.push(dict);
+  }
+  return _stripEmptyDateColumnsFromRows(out);
+}
+
+function _pickSheetForOrderItemsSave() {
+  if (!Array.isArray(_xlsSheets) || !_xlsSheets.length) return null;
+  const active = _xlsSheets[_xlsActiveSheet];
+  if (active && active.name !== 'Full Text') return active;
+  const named = _xlsSheets.find(s => s && /発注/.test(String(s.name || '')));
+  if (named) return named;
+  return _xlsSheets.find(s => s && s.name !== 'Full Text') || active || null;
+}
 let _xlsDirty = false;
 let _xlsHtmlMode = false;
 let _xlsAllClients = [];
@@ -981,9 +1374,10 @@ function _markXlsDirty(dirty) {
   _xlsDirty = !!dirty;
   const saveBtn = document.getElementById('xlsSaveBtn');
   if (!saveBtn) return;
-  saveBtn.disabled = !_xlsDirty;
+  // Always keep Save enabled so grid → order_items_<client> can be written anytime.
+  saveBtn.disabled = false;
   saveBtn.classList.toggle('is-dirty', _xlsDirty);
-  saveBtn.textContent = _xlsDirty ? '💾 Save*' : '💾 Save';
+  saveBtn.textContent = _xlsDirty ? '💾 保存*' : '💾 保存';
 }
 
 function _colLetter(i) {
@@ -4209,13 +4603,17 @@ function _buildNanohanaExtractedSheet(sheets) {
   };
 }
 
-async function openOrderPreview(jobId, filename) {
+async function openOrderPreview(jobId, filename, opts = {}) {
   const modal       = document.getElementById('xlsModal');
   const titleEl     = document.getElementById('xlsTitle');
   const loading     = document.getElementById('xlsLoading');
   const gridWrap    = document.getElementById('xlsGridWrap');
   const sheetTabsEl = document.getElementById('xlsSheetTabs');
   if (!modal) return;
+
+  // 発注一覧 previews: hide Client Heading Active / column chips / customize bar.
+  _xlsHideClientHeadingBar = !!(opts && opts.fromOrderList);
+  _setXlsClientHeadingBarVisible(!_xlsHideClientHeadingBar);
 
   titleEl.textContent = (filename || jobId);
   loading.textContent = 'Loading…';
@@ -4353,7 +4751,7 @@ async function openOrderPreview(jobId, filename) {
     document.getElementById('xlsGridWrap').classList.add('hidden');
     document.getElementById('xlsDocWrap').classList.remove('hidden');
     document.querySelector('.xls-formulabar').classList.add('xls-formulabar-hidden');
-    document.getElementById('xlsClientHeadingBar').classList.add('xls-client-bar-hidden');
+    _setXlsClientHeadingBarVisible(false);
     _renderDocumentView(_xlsResult);
   });
   sheetTabsEl.appendChild(docTab);
@@ -4369,7 +4767,7 @@ async function openOrderPreview(jobId, filename) {
       document.getElementById('xlsDocWrap').classList.add('hidden');
       document.getElementById('xlsGridWrap').classList.remove('hidden');
       document.querySelector('.xls-formulabar').classList.remove('xls-formulabar-hidden');
-      document.getElementById('xlsClientHeadingBar').classList.remove('xls-client-bar-hidden');
+      _setXlsClientHeadingBarVisible(true);
       _renderXlsGrid(_xlsSheets[i]);
       _updateXlsClientBarUI();
     });
@@ -4654,10 +5052,18 @@ async function openOrderPreview(jobId, filename) {
 
   const saveXlsBtn = document.getElementById('xlsSaveBtn');
   if (saveXlsBtn) {
+    // Allow saving current grid into order_items_<client> even before edits.
+    saveXlsBtn.disabled = false;
+    saveXlsBtn.title = '取引先フォーマットに対応する order_items_<code> へ明細を保存';
     saveXlsBtn.onclick = async () => {
       if (!_xlsJobId || !_xlsResult) return;
+      const selClient = _getXlsSelectedClient();
+      if (!selClient) {
+        showToast('先に「取引先フォーマット」を選択してください', true);
+        return;
+      }
       saveXlsBtn.disabled = true;
-      saveXlsBtn.textContent = 'Saving…';
+      saveXlsBtn.textContent = '保存中…';
       try {
         const cleanSheets = _xlsSheets.map(s => ({
           name: s.name,
@@ -4691,19 +5097,30 @@ async function openOrderPreview(jobId, filename) {
           });
         }
 
-        const selClient = _getXlsSelectedClient();
-        if (selClient) {
-          _xlsResult.client = {
-            id: selClient.id,
-            code: selClient.code,
-            name_ja: selClient.name_ja,
-            name_en: selClient.name_en,
-            header_row: selClient.header_row || 1,
-            heading_columns: selClient.heading_columns || '',
-          };
-        } else if (clientSelectEl && !clientSelectEl.value) {
-          _xlsResult.client = null;
-        }
+        _xlsResult.client = {
+          id: selClient.id,
+          code: selClient.code,
+          name_ja: selClient.name_ja,
+          name_en: selClient.name_en,
+          header_row: selClient.header_row || 1,
+          heading_columns: selClient.heading_columns || '',
+        };
+
+        // Build product-line dicts from the visible sheet → order_items_<code>
+        const saveSheet = _pickSheetForOrderItemsSave();
+        const itemRows = _buildOrderItemRowsFromSheet(saveSheet);
+        _xlsResult.paddle_extracted_rows = itemRows;
+        // Keep client-specific keys in sync so extract_order_item_rows prefers fresh grid data.
+        const code = String(selClient.code || '').toLowerCase();
+        if (code === 'haibukiya') _xlsResult.haibukiya_extracted_rows = itemRows;
+        else if (code === 'greenwald') _xlsResult.greenwald_extracted_rows = itemRows;
+        else if (code === 'santoku') _xlsResult.santoku_extracted_rows = itemRows;
+        else if (code === 'worlddelica') _xlsResult.wald_extracted_rows = itemRows;
+        else if (code === 'rosen') _xlsResult.rosen_extracted_rows = itemRows;
+        else if (code === 'fusui_project') _xlsResult.fusui_extracted_rows = itemRows;
+        else if (code === 'joso') _xlsResult.joso_extracted_rows = itemRows;
+        else if (code === 'chiba_auto') _xlsResult.chiba_auto_extracted_rows = itemRows;
+        else if (code === 'nanohana') _xlsResult.nanohana_extracted_rows = itemRows;
 
         const r = await dbFetch('/api/ocr/result/' + encodeURIComponent(_xlsJobId), {
           method: 'PUT',
@@ -4714,6 +5131,7 @@ async function openOrderPreview(jobId, filename) {
           const err = r ? await r.json().catch(() => ({})) : {};
           throw new Error(err.detail || 'Failed to save changes');
         }
+        const body = await r.json().catch(() => ({}));
         if (typeof currentJobId !== 'undefined' && currentJobId === _xlsJobId && currentResult) {
           currentResult = _xlsResult;
           const resCard = document.getElementById('resultsCard');
@@ -4722,12 +5140,15 @@ async function openOrderPreview(jobId, filename) {
           }
         }
         _markXlsDirty(false);
-        saveXlsBtn.textContent = '💾 Saved';
-        showToast('Spreadsheet changes saved');
+        saveXlsBtn.disabled = false;
+        saveXlsBtn.textContent = '💾 保存';
+        const tableName = body.order_items_table || (`order_items_${selClient.code}`);
+        const n = body.order_items_saved != null ? body.order_items_saved : itemRows.length;
+        showToast(`${selClient.name_ja} → ${tableName} に ${n} 行保存しました`);
       } catch (e) {
         saveXlsBtn.disabled = false;
-        saveXlsBtn.textContent = '💾 Save*';
-        showToast('Save failed: ' + e.message, true);
+        saveXlsBtn.textContent = '💾 保存';
+        showToast('保存に失敗しました: ' + e.message, true);
       }
     };
   }
@@ -4740,8 +5161,7 @@ async function openOrderPreview(jobId, filename) {
     document.getElementById('xlsGridWrap').classList.remove('hidden');
     const _fbar = document.querySelector('.xls-formulabar');
     if (_fbar) _fbar.classList.remove('xls-formulabar-hidden');
-    const _cbar = document.getElementById('xlsClientHeadingBar');
-    if (_cbar) _cbar.classList.remove('xls-client-bar-hidden');
+    _setXlsClientHeadingBarVisible(true);
     const _allSheetTabs = Array.from(sheetTabsEl.querySelectorAll('.xls-sheet-tab:not(.xls-sheet-tab-doc)'));
     const _targetTab = _allSheetTabs[_xlsActiveSheet] || _allSheetTabs[0];
     if (_targetTab) _targetTab.classList.add('active');
@@ -4752,8 +5172,7 @@ async function openOrderPreview(jobId, filename) {
     document.getElementById('xlsDocWrap').classList.remove('hidden');
     const _fbar = document.querySelector('.xls-formulabar');
     if (_fbar) _fbar.classList.add('xls-formulabar-hidden');
-    const _cbar = document.getElementById('xlsClientHeadingBar');
-    if (_cbar) _cbar.classList.add('xls-client-bar-hidden');
+    _setXlsClientHeadingBarVisible(false);
     docTab.classList.add('active');
     _renderDocumentView(_xlsResult);
   }
@@ -4805,7 +5224,17 @@ async function openOrderPreview(jobId, filename) {
   };
 }
 
-function closeXlsModal() { document.getElementById('xlsModal')?.classList.add('hidden'); }
+function closeXlsModal() {
+  const modal = document.getElementById('xlsModal');
+  modal?.classList.add('hidden');
+  modal?.classList.remove('xls-from-order-list');
+  _xlsHideClientHeadingBar = false;
+  const bar = document.getElementById('xlsClientHeadingBar');
+  if (bar) {
+    bar.classList.remove('xls-client-bar-hidden');
+    bar.style.display = '';
+  }
+}
 document.getElementById('xlsClose')?.addEventListener('click', closeXlsModal);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
@@ -7059,13 +7488,43 @@ async function dbFetch(path, opts) {
       });
     }
 
-    // Admin System Settings Modal
+    // Admin System Settings Modal (tabs: general + order share API)
     const sBackdrop = document.getElementById("settingsModalBackdrop");
     const sOpenBtn = document.getElementById("openSettingsBtn");
     const sCancelBtn = document.getElementById("settingsCancelBtn");
+    const sCloseBtn = document.getElementById("settingsCloseBtn");
     const sSaveBtn = document.getElementById("settingsSaveBtn");
     const sList = document.getElementById("settingsList");
     const sErr = document.getElementById("settingsError");
+    const SHARE_KEYS = new Set([
+      "order_share_enabled",
+      "order_share_api_key",
+      "order_share_clients",
+      "order_share_cors_origins",
+      "order_share_allow_read",
+      "order_share_allow_create",
+      "order_share_allow_update",
+      "order_share_allow_delete",
+    ]);
+    const SETTING_LABELS = {
+      session_ttl_seconds: "セッション有効期限",
+      login_max_attempts: "ログイン失敗上限",
+      login_lockout_minutes: "ロックアウト時間",
+      login_rate_limit_per_min: "ログイン試行レート",
+      max_file_size_mb: "最大アップロードサイズ",
+      max_queued_jobs: "OCRキュー上限",
+      ocr_api_key: "OCR / 管理 API Key",
+      cors_origins: "アプリ CORS オリジン",
+    };
+    const CAT_LABELS = {
+      security: "セキュリティ",
+      ocr: "OCR",
+      network: "ネットワーク",
+      share: "データ共有",
+      general: "一般",
+    };
+    let _settingsCache = [];
+    let _shareClientsList = [];
 
     function showSettingsErr(msg) {
       if (!sErr) return;
@@ -7078,39 +7537,162 @@ async function dbFetch(path, opts) {
       }
     }
 
-    async function openSettingsModal() {
-      if (!sBackdrop || !sList) return;
-      showSettingsErr("");
-      sList.innerHTML = '<div style="color:#64748b;font-size:13px;">読み込み中...</div>';
-      sBackdrop.classList.remove("hidden");
-      try {
-        const res = await nativeFetch("/api/settings", { credentials: "same-origin" });
-        if (res.status === 401) {
-          window.location.replace("/login");
-          return;
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          showSettingsErr(data.detail || "設定の取得に失敗しました。");
-          sList.innerHTML = "";
-          return;
-        }
-        const items = data.settings || [];
-        sList.innerHTML = "";
-        items.forEach((item) => {
+    function setSettingsTab(tab) {
+      document.querySelectorAll(".settings-tab").forEach((btn) => {
+        const on = btn.dataset.settingsTab === tab;
+        btn.classList.toggle("active", on);
+        btn.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      document.querySelectorAll(".settings-panel").forEach((panel) => {
+        panel.classList.toggle("hidden", panel.dataset.panel !== tab);
+      });
+    }
+
+    function _settingByKey(key) {
+      return (_settingsCache || []).find((s) => s.setting_key === key) || null;
+    }
+
+    function _fillSharePanel() {
+      const enabledEl = document.getElementById("orderShareEnabled");
+      const enabledLabel = document.getElementById("orderShareEnabledLabel");
+      const keyEl = document.getElementById("orderShareApiKey");
+      const clientsEl = document.getElementById("orderShareClients");
+      const corsEl = document.getElementById("orderShareCors");
+      const en = _settingByKey("order_share_enabled");
+      const key = _settingByKey("order_share_api_key");
+      const clients = _settingByKey("order_share_clients");
+      const cors = _settingByKey("order_share_cors_origins");
+      const on = String(en?.setting_value || "0").trim() === "1";
+      if (enabledEl) enabledEl.checked = on;
+      if (enabledLabel) {
+        enabledLabel.textContent = on ? "ON" : "OFF";
+        enabledLabel.style.color = on ? "#2563eb" : "#64748b";
+      }
+      if (keyEl) {
+        keyEl.type = "password";
+        keyEl.value = key?.has_value ? "••••••••" : "";
+        keyEl.placeholder = key?.has_value
+          ? "設定済み — 変更する場合のみ入力"
+          : "未設定 — 「キーを生成」で作成";
+      }
+      if (clientsEl) clientsEl.value = clients?.setting_value || "*";
+      if (corsEl) corsEl.value = cors?.setting_value || "*";
+      const flagMap = [
+        ["orderShareAllowRead", "order_share_allow_read", "1"],
+        ["orderShareAllowCreate", "order_share_allow_create", "0"],
+        ["orderShareAllowUpdate", "order_share_allow_update", "0"],
+        ["orderShareAllowDelete", "order_share_allow_delete", "0"],
+      ];
+      flagMap.forEach(([elId, keyName, def]) => {
+        const el = document.getElementById(elId);
+        const row = _settingByKey(keyName);
+        const raw = String(row?.setting_value ?? def).trim();
+        if (el) el.checked = raw === "1" || raw.toLowerCase() === "true";
+      });
+      _renderShareClientChips();
+      _updateShareCurl();
+      const fresh = document.getElementById("orderShareFreshKeyWrap");
+      if (fresh) fresh.classList.add("hidden");
+    }
+
+    function _renderShareClientChips() {
+      const wrap = document.getElementById("orderShareClientChips");
+      const clientsEl = document.getElementById("orderShareClients");
+      if (!wrap) return;
+      wrap.innerHTML = "";
+      const current = String(clientsEl?.value || "*").trim();
+      const selected = current === "*"
+        ? new Set(["*"])
+        : new Set(current.split(",").map((s) => s.trim()).filter(Boolean));
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "share-chip" + (selected.has("*") ? " active" : "");
+      allBtn.textContent = "すべて (*)";
+      allBtn.addEventListener("click", () => {
+        if (clientsEl) clientsEl.value = "*";
+        _renderShareClientChips();
+        _updateShareCurl();
+      });
+      wrap.appendChild(allBtn);
+      (_shareClientsList || []).forEach((c) => {
+        const code = c.code || "";
+        if (!code) return;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "share-chip" + (!selected.has("*") && selected.has(code) ? " active" : "");
+        btn.textContent = code;
+        btn.title = c.name_ja || code;
+        btn.addEventListener("click", () => {
+          if (!clientsEl) return;
+          let set = new Set(
+            String(clientsEl.value || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter((s) => s && s !== "*")
+          );
+          if (set.has(code)) set.delete(code);
+          else set.add(code);
+          clientsEl.value = set.size ? Array.from(set).join(",") : "*";
+          _renderShareClientChips();
+          _updateShareCurl();
+        });
+        wrap.appendChild(btn);
+      });
+    }
+
+    function _updateShareCurl() {
+      const sample = document.getElementById("shareCurlSample");
+      if (!sample) return;
+      const origin = window.location.origin;
+      const clientsEl = document.getElementById("orderShareClients");
+      const raw = String(clientsEl?.value || "*").trim();
+      const code = raw === "*" || !raw
+        ? ((_shareClientsList[0] && _shareClientsList[0].code) || "haibukiya")
+        : raw.split(",")[0].trim();
+      sample.textContent =
+        `# all clients\n` +
+        `curl -s "${origin}/api/share/v1/order-items?status=all&limit_per_client=500" \\\n` +
+        `  -H "X-API-Key: YOUR_SHARE_API_KEY"\n\n` +
+        `# one client\n` +
+        `curl -s "${origin}/api/share/v1/order-items/${code}?status=all&limit=100" \\\n` +
+        `  -H "X-API-Key: YOUR_SHARE_API_KEY"`;
+    }
+
+    function _renderGeneralSettings(items) {
+      if (!sList) return;
+      sList.innerHTML = "";
+      const groups = {};
+      items.forEach((item) => {
+        if (SHARE_KEYS.has(item.setting_key)) return;
+        const cat = item.category || "general";
+        if (!groups[cat]) groups[cat] = [];
+        groups[cat].push(item);
+      });
+      Object.keys(groups).sort().forEach((cat) => {
+        const group = document.createElement("div");
+        group.className = "settings-group";
+        const title = document.createElement("div");
+        title.className = "settings-group-title";
+        title.innerHTML = `<span>${CAT_LABELS[cat] || cat}</span>`;
+        const catSpan = document.createElement("span");
+        catSpan.className = `settings-item-cat cat-${cat}`;
+        catSpan.textContent = cat;
+        title.appendChild(catSpan);
+        group.appendChild(title);
+
+        groups[cat].forEach((item) => {
           const wrap = document.createElement("div");
           wrap.className = "settings-item";
-
           const head = document.createElement("div");
           head.className = "settings-item-head";
+          const label = document.createElement("span");
+          label.className = "settings-item-label";
+          label.textContent = SETTING_LABELS[item.setting_key] || item.setting_key;
           const keySpan = document.createElement("span");
           keySpan.className = "settings-item-key";
           keySpan.textContent = item.setting_key;
-          const catSpan = document.createElement("span");
-          catSpan.className = "settings-item-cat";
-          catSpan.textContent = item.category || "general";
+          head.appendChild(label);
           head.appendChild(keySpan);
-          head.appendChild(catSpan);
 
           const desc = document.createElement("div");
           desc.className = "settings-item-desc";
@@ -7128,8 +7710,42 @@ async function dbFetch(path, opts) {
           wrap.appendChild(head);
           wrap.appendChild(desc);
           wrap.appendChild(input);
-          sList.appendChild(wrap);
+          group.appendChild(wrap);
         });
+        sList.appendChild(group);
+      });
+    }
+
+    async function openSettingsModal() {
+      if (!sBackdrop || !sList) return;
+      showSettingsErr("");
+      setSettingsTab("general");
+      sList.innerHTML = '<div style="color:#64748b;font-size:13px;">読み込み中...</div>';
+      sBackdrop.classList.remove("hidden");
+      try {
+        const [res, clientsRes] = await Promise.all([
+          nativeFetch("/api/settings", { credentials: "same-origin" }),
+          nativeFetch("/api/db/clients", { credentials: "same-origin" }).catch(() => null),
+        ]);
+        if (res.status === 401) {
+          window.location.replace("/login");
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showSettingsErr(data.detail || "設定の取得に失敗しました。");
+          sList.innerHTML = "";
+          return;
+        }
+        _settingsCache = data.settings || [];
+        if (clientsRes && clientsRes.ok) {
+          _shareClientsList = await clientsRes.json().catch(() => []);
+          if (!Array.isArray(_shareClientsList)) _shareClientsList = [];
+        } else {
+          _shareClientsList = [];
+        }
+        _renderGeneralSettings(_settingsCache);
+        _fillSharePanel();
       } catch (_) {
         showSettingsErr("設定の読み込み中に通信エラーが発生しました。");
         sList.innerHTML = "";
@@ -7142,8 +7758,138 @@ async function dbFetch(path, opts) {
       showSettingsErr("");
     }
 
+    function collectSettingsPayload() {
+      const payload = {};
+      document.querySelectorAll("#settingsModalBackdrop .settings-input").forEach((inp) => {
+        if (inp.dataset.settingKey) payload[inp.dataset.settingKey] = inp.value;
+      });
+      const enabledEl = document.getElementById("orderShareEnabled");
+      if (enabledEl) payload.order_share_enabled = enabledEl.checked ? "1" : "0";
+      const clientsEl = document.getElementById("orderShareClients");
+      if (clientsEl) payload.order_share_clients = clientsEl.value;
+      const corsEl = document.getElementById("orderShareCors");
+      if (corsEl) payload.order_share_cors_origins = corsEl.value;
+      const crudFlags = [
+        ["orderShareAllowRead", "order_share_allow_read"],
+        ["orderShareAllowCreate", "order_share_allow_create"],
+        ["orderShareAllowUpdate", "order_share_allow_update"],
+        ["orderShareAllowDelete", "order_share_allow_delete"],
+      ];
+      crudFlags.forEach(([elId, keyName]) => {
+        const el = document.getElementById(elId);
+        if (el) payload[keyName] = el.checked ? "1" : "0";
+      });
+      // Don't overwrite secret with mask placeholder
+      if (payload.order_share_api_key === "••••••••") {
+        delete payload.order_share_api_key;
+      }
+      return payload;
+    }
+
+    document.querySelectorAll(".settings-tab").forEach((btn) => {
+      btn.addEventListener("click", () => setSettingsTab(btn.dataset.settingsTab));
+    });
+
+    const enabledEl = document.getElementById("orderShareEnabled");
+    if (enabledEl) {
+      enabledEl.addEventListener("change", () => {
+        const label = document.getElementById("orderShareEnabledLabel");
+        if (label) {
+          label.textContent = enabledEl.checked ? "ON" : "OFF";
+          label.style.color = enabledEl.checked ? "#2563eb" : "#64748b";
+        }
+      });
+    }
+
+    document.getElementById("orderShareRevealBtn")?.addEventListener("click", () => {
+      const keyEl = document.getElementById("orderShareApiKey");
+      if (!keyEl) return;
+      keyEl.type = keyEl.type === "password" ? "text" : "password";
+    });
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("コピーしました");
+      } catch (_) {
+        showToast("コピーに失敗しました", true);
+      }
+    }
+
+    document.getElementById("orderShareCopyBtn")?.addEventListener("click", () => {
+      const keyEl = document.getElementById("orderShareApiKey");
+      const val = keyEl?.value || "";
+      if (!val || val === "••••••••") {
+        showToast("表示中のキーがないか、マスク状態です。生成キーをコピーしてください。", true);
+        return;
+      }
+      copyText(val);
+    });
+
+    document.getElementById("orderShareFreshCopyBtn")?.addEventListener("click", () => {
+      const el = document.getElementById("orderShareFreshKey");
+      if (el?.textContent) copyText(el.textContent);
+    });
+
+    document.querySelectorAll(".share-copy-ep").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-copy-target");
+        const el = id ? document.getElementById(id) : null;
+        if (el) copyText(window.location.origin + el.textContent.trim());
+      });
+    });
+
+    document.getElementById("orderShareGenerateBtn")?.addEventListener("click", async () => {
+      if (!(await showConfirmToast("新しい共有 API キーを生成しますか？\n既存キーは無効になります。", {
+        confirmText: "生成する",
+        cancelText: "キャンセル",
+        danger: false,
+      }))) return;
+      showSettingsErr("");
+      try {
+        const res = await nativeFetch("/api/settings/order-share/generate-key", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showSettingsErr(body.detail || "キー生成に失敗しました。");
+          return;
+        }
+        const key = body.api_key || "";
+        const keyEl = document.getElementById("orderShareApiKey");
+        const enabled = document.getElementById("orderShareEnabled");
+        const enabledLabel = document.getElementById("orderShareEnabledLabel");
+        const wrap = document.getElementById("orderShareFreshKeyWrap");
+        const fresh = document.getElementById("orderShareFreshKey");
+        if (keyEl) {
+          keyEl.type = "text";
+          keyEl.value = key;
+        }
+        if (enabled) enabled.checked = true;
+        if (enabledLabel) {
+          enabledLabel.textContent = "ON";
+          enabledLabel.style.color = "#2563eb";
+        }
+        if (wrap && fresh) {
+          fresh.textContent = key;
+          wrap.classList.remove("hidden");
+        }
+        showToast("共有 API キーを生成しました");
+        _updateShareCurl();
+      } catch (_) {
+        showSettingsErr("キー生成中に通信エラーが発生しました。");
+      }
+    });
+
+    document.getElementById("orderShareClients")?.addEventListener("input", () => {
+      _renderShareClientChips();
+      _updateShareCurl();
+    });
+
     if (sOpenBtn) sOpenBtn.addEventListener("click", openSettingsModal);
     if (sCancelBtn) sCancelBtn.addEventListener("click", closeSettingsModal);
+    if (sCloseBtn) sCloseBtn.addEventListener("click", closeSettingsModal);
     if (sBackdrop) {
       sBackdrop.addEventListener("click", (e) => {
         if (e.target === sBackdrop) closeSettingsModal();
@@ -7151,14 +7897,7 @@ async function dbFetch(path, opts) {
     }
     if (sSaveBtn) {
       sSaveBtn.addEventListener("click", async () => {
-        if (!sList) return;
-        const inputs = sList.querySelectorAll(".settings-input");
-        const payload = {};
-        inputs.forEach((inp) => {
-          if (inp.dataset.settingKey) {
-            payload[inp.dataset.settingKey] = inp.value;
-          }
-        });
+        const payload = collectSettingsPayload();
         sSaveBtn.disabled = true;
         showSettingsErr("");
         try {
@@ -7174,6 +7913,7 @@ async function dbFetch(path, opts) {
             sSaveBtn.disabled = false;
             return;
           }
+          showToast("設定を保存しました");
           closeSettingsModal();
         } catch (_) {
           showSettingsErr("設定の保存中に通信エラーが発生しました。");

@@ -7,6 +7,7 @@ Tables created automatically on startup:
   - ocr_jobs        : one row per OCR job, stores metadata + fused text + client_id FK
   - ocr_job_engines : per-engine sub-results (paddle / docling / deepseek)
   - ocr_tables      : extracted tables from Docling
+  - order_items_*   : one product-line table per seeded client (FK → clients + jobs)
 """
 
 import hashlib
@@ -25,6 +26,8 @@ from typing import Optional
 
 import mysql.connector
 from mysql.connector import pooling
+
+from backend import order_items as order_items_mod
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +106,9 @@ CLIENTS_SEED = [
         "keywords": "千葉自動発注書,千葉成田センター,葛西産直ファーム,chiba_auto,chiba auto",
     },
 ]
+
+# Each seeded client gets a dedicated order_items_<code> product-line table.
+ORDER_ITEMS_SEED_CODES = [c["code"] for c in CLIENTS_SEED]
 
 # ---------------------------------------------------------------------------
 # Config — override via environment variables or .env
@@ -1642,6 +1648,7 @@ def save_extracted_job(
             ),
         )
         _insert_engine_and_table_rows(cur, save_id, result_to_store)
+        _sync_order_items(cur, save_id, matched_client, result_to_store)
         cur.close()
 
     return {
@@ -1716,6 +1723,7 @@ def save_job_done(
             )
 
             _insert_engine_and_table_rows(cur, job_id, result)
+            _sync_order_items(cur, job_id, matched_client, result)
             cur.close()
         return matched_client
     except Exception as exc:
@@ -1792,10 +1800,16 @@ def get_job_result(job_id: str) -> Optional[dict]:
         return None
 
 
-def update_job_result(job_id: str, result: dict) -> bool:
-    """Persist manually edited result_json, fused_text, and client_id back to ocr_jobs."""
+def update_job_result(job_id: str, result: dict) -> dict:
+    """
+    Persist manually edited result_json / fused_text / client_id, then sync
+    product lines into order_items_<client_code>.
+
+    Returns {"ok": bool, "order_items_saved": int, "order_items_table": str|None}.
+    """
+    empty = {"ok": False, "order_items_saved": 0, "order_items_table": None}
     if not is_connected():
-        return False
+        return empty
     try:
         fused_text = (
             result.get("fused_text")
@@ -1803,7 +1817,7 @@ def update_job_result(job_id: str, result: dict) -> bool:
             or result.get("text")
             or ""
         )
-        client_obj = result.get("client")
+        client_obj = result.get("client") if isinstance(result, dict) else None
         has_client_key = isinstance(result, dict) and ("client" in result)
         new_client_id = (
             int(client_obj["id"])
@@ -1811,12 +1825,14 @@ def update_job_result(job_id: str, result: dict) -> bool:
             else None
         )
         result_json = json.dumps(result, ensure_ascii=False, default=str)
+        saved_rows = 0
+        table_name = None
         with _get_connection() as con:
             cur = con.cursor()
             cur.execute("SELECT 1 FROM ocr_jobs WHERE job_id = %s LIMIT 1", (job_id,))
             if cur.fetchone() is None:
                 cur.close()
-                return False
+                return empty
             if has_client_key:
                 cur.execute(
                     """
@@ -1840,11 +1856,32 @@ def update_job_result(job_id: str, result: dict) -> bool:
                     """,
                     (result_json, fused_text, datetime.utcnow(), job_id),
                 )
+            sync_client = None
+            if isinstance(client_obj, dict) and client_obj.get("id") and client_obj.get("code"):
+                sync_client = _client_public_dict(client_obj)
+            if sync_client is None and new_client_id:
+                sync_client = _client_public_dict(get_client_by_id(int(new_client_id)))
+            elif sync_client is None and not has_client_key:
+                cur.execute("SELECT client_id FROM ocr_jobs WHERE job_id = %s", (job_id,))
+                row = cur.fetchone()
+                cid = row[0] if row else None
+                if cid:
+                    sync_client = _client_public_dict(get_client_by_id(int(cid)))
+            saved_rows = _sync_order_items(cur, job_id, sync_client, result)
+            if sync_client and sync_client.get("code"):
+                try:
+                    table_name = order_items_mod.table_name_for_code(sync_client["code"])
+                except ValueError:
+                    table_name = None
             cur.close()
-        return True
+        return {
+            "ok": True,
+            "order_items_saved": int(saved_rows or 0),
+            "order_items_table": table_name,
+        }
     except Exception as exc:
         logger.error("DB update_job_result failed: %s", exc)
-        return False
+        return empty
 
 
 def list_jobs(limit: int = 50, offset: int = 0, client_id: Optional[int] = None) -> list:
@@ -2288,7 +2325,153 @@ def _migrate():
              WHERE code = 'chiba_auto'
             """
         )
+        _ensure_and_backfill_order_item_tables(cur)
         cur.close()
+
+
+def _sync_order_items(cur, job_id: str, client: Optional[dict], result: Optional[dict]) -> int:
+    """Write extracted product lines into the matching order_items_<code> table."""
+    try:
+        return order_items_mod.sync_order_items_for_job(
+            cur,
+            job_id=job_id,
+            client=client,
+            result=result,
+            seed_codes=ORDER_ITEMS_SEED_CODES,
+        )
+    except Exception as exc:
+        logger.warning("order_items sync failed for job %s: %s", job_id, exc)
+        return 0
+
+
+def _resolve_client_by_code(client_code: str) -> Optional[dict]:
+    clients = list_clients(with_counts=False)
+    client = next(
+        (c for c in clients if (c.get("code") or "").lower() == (client_code or "").lower()),
+        None,
+    )
+    if client:
+        return client
+    from backend.order_items import safe_client_code
+    code = safe_client_code(client_code)
+    return next((c for c in clients if (c.get("code") or "") == code), None)
+
+
+def list_order_items(client_code: str, status: str = "pending", limit: int = 500) -> dict:
+    """Return product lines + display columns for the Send Order view."""
+    empty = {"client_code": client_code, "columns": [], "items": []}
+    if not is_connected():
+        return empty
+    try:
+        client = _resolve_client_by_code(client_code)
+        if not client:
+            return empty
+        with _get_connection() as con:
+            cur = con.cursor(dictionary=True)
+            result = order_items_mod.list_order_items(
+                cur, client=client, status=status, limit=limit
+            )
+            cur.close()
+            return result
+    except Exception as exc:
+        logger.error("list_order_items failed: %s", exc)
+        return empty
+
+
+def share_create_order_item(client_code: str, fields: dict) -> dict:
+    client = _resolve_client_by_code(client_code)
+    if not client:
+        raise ValueError("client not found")
+    with _get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        result = order_items_mod.share_create_item(cur, client=client, fields=fields or {})
+        cur.close()
+        return result
+
+
+def share_update_order_item(client_code: str, item_id: int, fields: dict) -> dict:
+    client = _resolve_client_by_code(client_code)
+    if not client:
+        raise ValueError("client not found")
+    with _get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        result = order_items_mod.share_update_item(
+            cur, client=client, item_id=int(item_id), fields=fields or {}
+        )
+        cur.close()
+        return result
+
+
+def share_delete_order_item(client_code: str, item_id: int) -> dict:
+    client = _resolve_client_by_code(client_code)
+    if not client:
+        raise ValueError("client not found")
+    with _get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        result = order_items_mod.share_delete_item(
+            cur, client=client, item_id=int(item_id)
+        )
+        cur.close()
+        return result
+
+
+def send_order_items(client_id: int, job_ids: list, note: str = "") -> dict:
+    """Mark order_items for selected jobs as sent; write order_send_log."""
+    if not is_connected():
+        raise RuntimeError("Database not connected")
+    client = _client_public_dict(get_client_by_id(int(client_id)))
+    if not client:
+        raise ValueError("client not found")
+    with _get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        result = order_items_mod.send_order_items(
+            cur, client=client, job_ids=job_ids or [], note=note or ""
+        )
+        cur.close()
+    return result
+
+
+def _ensure_and_backfill_order_item_tables(cur) -> None:
+    """Create per-client order_items_* tables and backfill once from existing jobs."""
+    cur.execute(
+        "SELECT id, code, name_ja, name_en, heading_columns FROM ocr_clients ORDER BY id ASC"
+    )
+    clients = cur.fetchall() or []
+    # Normalize tuple rows from non-dict cursor into dicts.
+    normalized = []
+    for row in clients:
+        if isinstance(row, dict):
+            normalized.append(row)
+        else:
+            normalized.append(
+                {
+                    "id": row[0],
+                    "code": row[1],
+                    "name_ja": row[2],
+                    "name_en": row[3],
+                    "heading_columns": row[4],
+                }
+            )
+    tables = order_items_mod.ensure_order_item_tables(
+        cur, normalized, ORDER_ITEMS_SEED_CODES
+    )
+    # Rebuild legacy sparse haibukiya/national tables into professional schema.
+    hai_stats = order_items_mod.migrate_haibukiya_layout_tables(
+        cur, normalized, ORDER_ITEMS_SEED_CODES
+    )
+    filled = order_items_mod.backfill_order_items(
+        cur,
+        seed_codes=ORDER_ITEMS_SEED_CODES,
+        clients=normalized,
+        only_if_empty=True,
+    )
+    if tables:
+        logger.info(
+            "order_items tables ready (%d): backfilled %d row(s); haibukiya_layout=%s",
+            len(tables),
+            filled,
+            hai_stats,
+        )
 
 
 def add_client(
@@ -2823,6 +3006,15 @@ _DEFAULT_SETTINGS = [
     ("max_queued_jobs", os.getenv("MAX_QUEUED_JOBS", "20"), "int", "ocr", "同時キューイング可能なOCRジョブ上限数", 0),
     ("ocr_api_key", os.getenv("OCR_API_KEY", "").strip(), "string", "security", "外部連携用 X-API-Key (空欄の場合は無効)", 1),
     ("cors_origins", os.getenv("CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080"), "string", "network", "許可するCORSオリジン (カンマ区切り)", 0),
+    # Order-items share API (scoped key for other web apps)
+    ("order_share_enabled", "0", "string", "share", "発注データ共有APIを有効化 (1=ON / 0=OFF)", 0),
+    ("order_share_api_key", "", "string", "share", "共有専用 API Key (X-API-Key)。管理用キーとは別", 1),
+    ("order_share_clients", "*", "string", "share", "共有を許可する取引先コード (カンマ区切り、* で全取引先)", 0),
+    ("order_share_cors_origins", "*", "string", "share", "共有API向けCORSオリジン (カンマ区切り、* で全許可)", 0),
+    ("order_share_allow_read", "1", "string", "share", "共有API: Read (GET) を許可 (1=ON / 0=OFF)", 0),
+    ("order_share_allow_create", "0", "string", "share", "共有API: Create (POST) を許可 (1=ON / 0=OFF)", 0),
+    ("order_share_allow_update", "0", "string", "share", "共有API: Update (PUT) を許可 (1=ON / 0=OFF)", 0),
+    ("order_share_allow_delete", "0", "string", "share", "共有API: Delete (DELETE) を許可 (1=ON / 0=OFF)", 0),
 ]
 
 _INT_SETTING_BOUNDS = {
@@ -2849,6 +3041,19 @@ def _seed_default_settings(cur) -> None:
             )
     except Exception as exc:
         logger.warning("Could not seed default settings: %s", exc)
+
+
+def ensure_default_settings() -> None:
+    """Public: insert any missing default settings (safe to call at runtime)."""
+    if not is_connected():
+        return
+    try:
+        with _get_connection() as con:
+            cur = con.cursor()
+            _seed_default_settings(cur)
+            cur.close()
+    except Exception as exc:
+        logger.warning("ensure_default_settings failed: %s", exc)
 
 
 def get_setting(key: str, default: str = "") -> str:

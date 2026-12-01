@@ -6,6 +6,7 @@ import re
 import json
 import urllib.parse
 import hmac
+import secrets
 import time
 import unicodedata
 import uuid
@@ -28,7 +29,7 @@ try:
 except ImportError:
     pass
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, constr
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException, BackgroundTasks, Query, Depends, Path as FPath, Body
 from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -85,6 +86,56 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-API-Key"],
 )
+
+
+def _parse_origin_list(raw: str) -> list[str]:
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text == "*":
+        return ["*"]
+    return [o.strip() for o in text.split(",") if o.strip()]
+
+
+def _share_cors_allows(origin: str) -> bool:
+    """Whether an Origin may call /api/share/* (from order_share_cors_origins)."""
+    if not origin:
+        return False
+    allowed = _parse_origin_list(db.get_setting("order_share_cors_origins", "*"))
+    if not allowed:
+        return False
+    if "*" in allowed:
+        return True
+    return origin in allowed
+
+
+@app.middleware("http")
+async def share_api_cors(request: Request, call_next):
+    """CORS for scoped order-items share API (readable by other web apps)."""
+    path = request.url.path or ""
+    if not path.startswith("/api/share/"):
+        return await call_next(request)
+
+    origin = request.headers.get("origin", "").strip()
+    if request.method == "OPTIONS":
+        if origin and _share_cors_allows(origin):
+            headers = {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key",
+                "Access-Control-Max-Age": "86400",
+                "Vary": "Origin",
+            }
+            return Response(status_code=204, headers=headers)
+        return Response(status_code=403)
+
+    response = await call_next(request)
+    if origin and _share_cors_allows(origin):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key"
+        response.headers["Vary"] = "Origin"
+    return response
 
 
 @app.middleware("http")
@@ -178,7 +229,7 @@ def _get_authenticated_user(request: Request) -> Optional[dict]:
         if user:
             return user
 
-    active_api_key = (db.get_setting("ocr_api_key", "").strip() or OCR_API_KEY).strip()
+    active_api_key = (OCR_API_KEY or db.get_setting("ocr_api_key", "").strip()).strip()
     if active_api_key:
         key = request.headers.get("X-API-Key", "")
         if not key:
@@ -207,6 +258,87 @@ def _require_admin(request: Request) -> dict:
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin privileges required")
     return user
+
+
+def _extract_bearer_or_api_key(request: Request) -> str:
+    key = request.headers.get("X-API-Key", "").strip()
+    if key:
+        return key
+    auth = request.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def _require_order_share_key(request: Request) -> dict:
+    """
+    Auth for /api/share/* — dedicated order_share_api_key only (read-only scope).
+    Does not accept session cookies or the full OCR admin API key.
+    """
+    if db.get_setting("order_share_enabled", "0").strip() not in ("1", "true", "yes", "on"):
+        raise HTTPException(status_code=403, detail="Order share API is disabled")
+    configured = db.get_setting("order_share_api_key", "").strip()
+    if not configured:
+        raise HTTPException(status_code=403, detail="Order share API key is not configured")
+    provided = _extract_bearer_or_api_key(request)
+    if not provided or not hmac.compare_digest(provided, configured):
+        _audit(request, "share_auth_failed", f"path={request.url.path}")
+        raise HTTPException(status_code=401, detail="Invalid or missing share API key")
+    return {"id": 0, "username": "order-share", "display_name": "Order Share API", "role": "share"}
+
+
+def _order_share_allowed_codes() -> set[str] | None:
+    """
+    Return allowed client codes for share API.
+    None means all (*) ; empty set means none configured.
+    """
+    raw = db.get_setting("order_share_clients", "*").strip()
+    if not raw or raw == "*":
+        return None
+    codes = {c.strip().lower() for c in raw.split(",") if c.strip()}
+    return codes
+
+
+def _assert_client_shareable(client_code: str) -> str:
+    from backend.order_items import safe_client_code
+    code = safe_client_code(client_code)
+    allowed = _order_share_allowed_codes()
+    if allowed is not None and code.lower() not in allowed and code not in allowed:
+        raise HTTPException(status_code=403, detail=f"Client '{code}' is not enabled for sharing")
+    return code
+
+
+def _setting_flag_on(key: str, default: str = "0") -> bool:
+    return db.get_setting(key, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _require_order_share_op(op: str) -> None:
+    """Enforce per-op CRUD toggles for the share API (read/create/update/delete)."""
+    key = {
+        "read": "order_share_allow_read",
+        "create": "order_share_allow_create",
+        "update": "order_share_allow_update",
+        "delete": "order_share_allow_delete",
+    }.get(op)
+    if not key:
+        raise HTTPException(status_code=500, detail="Unknown share operation")
+    default = "1" if op == "read" else "0"
+    if not _setting_flag_on(key, default):
+        raise HTTPException(status_code=403, detail=f"Share API {op.upper()} is disabled")
+
+
+def _iter_shareable_clients() -> list[dict]:
+    clients = db.list_clients(with_counts=False) or []
+    allowed = _order_share_allowed_codes()
+    out = []
+    for c in clients:
+        code = (c.get("code") or "").strip()
+        if not code:
+            continue
+        if allowed is not None and code.lower() not in allowed and code not in allowed:
+            continue
+        out.append(c)
+    return out
 
 
 def _check_rate_limit(request: Request, bucket: str, max_requests: int, window_s: int = 60) -> None:
@@ -491,6 +623,193 @@ async def update_system_settings(
         raise HTTPException(status_code=500, detail="設定の保存に失敗しました")
 
 
+@app.post("/api/settings/order-share/generate-key")
+async def generate_order_share_key(request: Request, admin: dict = Depends(_require_admin)):
+    """Generate and persist a new dedicated order-share API key."""
+    new_key = secrets.token_urlsafe(32)
+    try:
+        db.ensure_default_settings()
+        db.update_settings(
+            {
+                "order_share_api_key": new_key,
+                "order_share_enabled": "1",
+            },
+            updated_by=admin.get("username", "admin"),
+        )
+    except Exception as exc:
+        logger.error("Failed to generate share key: %s", exc)
+        raise HTTPException(status_code=500, detail="共有キーの生成に失敗しました") from exc
+    _audit(request, "order_share_key_generated", f"by={admin['username']}")
+    return {
+        "status": "ok",
+        "api_key": new_key,
+        "enabled": True,
+        "message": "新しい共有APIキーを生成しました。この値は再表示できません。",
+    }
+
+
+@app.get("/api/share/v1/clients", dependencies=[Depends(_require_order_share_key)])
+async def share_list_clients(request: Request):
+    """List client codes whose order_items_* tables are shareable."""
+    _require_order_share_op("read")
+    _check_rate_limit(request, "share_read", max_requests=120, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    out = []
+    for c in _iter_shareable_clients():
+        code = (c.get("code") or "").strip()
+        out.append({
+            "code": code,
+            "name_ja": c.get("name_ja") or "",
+            "name_en": c.get("name_en") or "",
+            "table": f"order_items_{code}",
+            "endpoint": f"/api/share/v1/order-items/{code}",
+        })
+    return {
+        "clients": out,
+        "count": len(out),
+        "crud": {
+            "read": _setting_flag_on("order_share_allow_read", "1"),
+            "create": _setting_flag_on("order_share_allow_create", "0"),
+            "update": _setting_flag_on("order_share_allow_update", "0"),
+            "delete": _setting_flag_on("order_share_allow_delete", "0"),
+        },
+    }
+
+
+@app.get("/api/share/v1/order-items", dependencies=[Depends(_require_order_share_key)])
+async def share_list_all_order_items(
+    request: Request,
+    status: str = Query(default="all", pattern="^(pending|sent|all)$"),
+    limit_per_client: int = Query(default=500, ge=1, le=2000),
+):
+    """Return order_items data for every share-enabled client."""
+    _require_order_share_op("read")
+    _check_rate_limit(request, "share_read", max_requests=60, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    clients_out = []
+    total = 0
+    for c in _iter_shareable_clients():
+        code = (c.get("code") or "").strip()
+        payload = db.list_order_items(client_code=code, status=status, limit=limit_per_client)
+        items = payload.get("items") or []
+        total += len(items)
+        clients_out.append({
+            "table": f"order_items_{code}",
+            "client_code": payload.get("client_code") or code,
+            "name_ja": c.get("name_ja") or "",
+            "name_en": c.get("name_en") or "",
+            "columns": payload.get("columns") or [],
+            "items": items,
+            "count": len(items),
+        })
+    _audit(request, "share_order_items_all", f"clients={len(clients_out)} items={total} status={status}")
+    return {
+        "clients": clients_out,
+        "client_count": len(clients_out),
+        "total_items": total,
+        "status_filter": status,
+        "limit_per_client": limit_per_client,
+    }
+
+
+@app.get("/api/share/v1/order-items/{client_code}", dependencies=[Depends(_require_order_share_key)])
+async def share_list_order_items(
+    request: Request,
+    client_code: str = FPath(..., min_length=1, max_length=64),
+    status: str = Query(default="all", pattern="^(pending|sent|all)$"),
+    limit: int = Query(default=500, ge=1, le=2000),
+):
+    """
+    Share order_items_<client_code> rows with external web apps.
+    Auth: X-API-Key / Bearer = order_share_api_key (settings).
+    """
+    _require_order_share_op("read")
+    _check_rate_limit(request, "share_read", max_requests=120, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    code = _assert_client_shareable(client_code)
+    try:
+        payload = db.list_order_items(client_code=code, status=status, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _audit(request, "share_order_items", f"client={code} status={status} n={len(payload.get('items') or [])}")
+    return {
+        "table": f"order_items_{code}",
+        "client_code": payload.get("client_code") or code,
+        "columns": payload.get("columns") or [],
+        "items": payload.get("items") or [],
+        "count": len(payload.get("items") or []),
+        "status_filter": status,
+    }
+
+
+@app.post("/api/share/v1/order-items/{client_code}", dependencies=[Depends(_require_order_share_key)])
+async def share_create_order_item(
+    request: Request,
+    client_code: str = FPath(..., min_length=1, max_length=64),
+    body: dict = Body(default_factory=dict),
+):
+    """Create one row in order_items_<client_code> (requires Create enabled)."""
+    _require_order_share_op("create")
+    _check_rate_limit(request, "share_write", max_requests=60, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    code = _assert_client_shareable(client_code)
+    try:
+        result = db.share_create_order_item(code, body or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _audit(request, "share_order_item_create", f"client={code} id={(result.get('item') or {}).get('id')}")
+    return result
+
+
+@app.put("/api/share/v1/order-items/{client_code}/{item_id}", dependencies=[Depends(_require_order_share_key)])
+async def share_update_order_item(
+    request: Request,
+    client_code: str = FPath(..., min_length=1, max_length=64),
+    item_id: int = FPath(..., ge=1),
+    body: dict = Body(default_factory=dict),
+):
+    """Update one row by id (requires Update enabled)."""
+    _require_order_share_op("update")
+    _check_rate_limit(request, "share_write", max_requests=60, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    code = _assert_client_shareable(client_code)
+    try:
+        result = db.share_update_order_item(code, item_id, body or {})
+    except ValueError as exc:
+        msg = str(exc)
+        status = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=status, detail=msg)
+    _audit(request, "share_order_item_update", f"client={code} id={item_id}")
+    return result
+
+
+@app.delete("/api/share/v1/order-items/{client_code}/{item_id}", dependencies=[Depends(_require_order_share_key)])
+async def share_delete_order_item(
+    request: Request,
+    client_code: str = FPath(..., min_length=1, max_length=64),
+    item_id: int = FPath(..., ge=1),
+):
+    """Delete one row by id (requires Delete enabled)."""
+    _require_order_share_op("delete")
+    _check_rate_limit(request, "share_write", max_requests=60, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    code = _assert_client_shareable(client_code)
+    try:
+        result = db.share_delete_order_item(code, item_id)
+    except ValueError as exc:
+        msg = str(exc)
+        status = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=status, detail=msg)
+    _audit(request, "share_order_item_delete", f"client={code} id={item_id}")
+    return result
+
+
 @app.post("/api/ocr/upload", dependencies=[Depends(_require_api_key)])
 async def upload_and_ocr(
     request: Request,
@@ -656,15 +975,26 @@ async def update_job_result(
         if isinstance(payload.result, dict) and "client" in payload.result:
             jobs[job_id]["client"] = payload.result.get("client")
 
-    updated_db = False
+    updated_info: dict = {"ok": False, "order_items_saved": 0, "order_items_table": None}
     if db.is_connected():
-        updated_db = db.update_job_result(job_id, payload.result)
+        updated_info = db.update_job_result(job_id, payload.result) or updated_info
 
-    if not in_memory and not updated_db:
+    if not in_memory and not updated_info.get("ok"):
         raise HTTPException(status_code=404, detail="Job not found")
 
-    _audit(request, "result_update", f"job_id={job_id} db={updated_db}")
-    return {"status": "updated", "job_id": job_id}
+    _audit(
+        request,
+        "result_update",
+        f"job_id={job_id} db={updated_info.get('ok')} "
+        f"order_items={updated_info.get('order_items_saved')} "
+        f"table={updated_info.get('order_items_table')}",
+    )
+    return {
+        "status": "updated",
+        "job_id": job_id,
+        "order_items_saved": updated_info.get("order_items_saved", 0),
+        "order_items_table": updated_info.get("order_items_table"),
+    }
 
 
 class SaveJobRequest(BaseModel):
@@ -692,7 +1022,7 @@ class ClientHeadingPayload(BaseModel):
 
 
 class BulkDeleteRequest(BaseModel):
-    job_ids: list[str] = Field(..., min_length=1, max_length=200)
+    job_ids: list[constr(pattern=JOB_ID_REGEX, max_length=64)] = Field(..., min_length=1, max_length=200)
 
 
 @app.post("/api/ocr/save/{job_id}", dependencies=[Depends(_require_api_key)])
@@ -736,6 +1066,8 @@ async def save_ocr_job(
         result = dict(result)
         result.pop("_hai_pdf", None)
         result.pop("source_path", None)
+        result.pop("pdf_path", None)
+        result.pop("file_path", None)
         result.pop("_wald_image", None)
         if not result.get("job_id"):
             result["job_id"] = job_id
@@ -940,6 +1272,56 @@ async def delete_client(request: Request, client_id: int):
     return {"deleted": True, "id": client_id}
 
 
+class SendOrderPayload(BaseModel):
+    client_id: int = Field(..., ge=1)
+    job_ids: list[str] = Field(..., min_length=1)
+    note: Optional[str] = Field(default="", max_length=255)
+
+
+@app.get("/api/db/order-items", dependencies=[Depends(_require_api_key)])
+async def api_list_order_items(
+    request: Request,
+    client_code: str = Query(..., min_length=1, max_length=64),
+    status: str = Query(default="pending", pattern="^(pending|sent|all)$"),
+    limit: int = Query(default=500, ge=1, le=2000),
+):
+    """List saved product lines from order_items_<client_code> for 発注送信.
+
+    Response: { client_code, columns:[{key,label,format?}], items:[...] }
+    Columns follow each client's own heading format.
+    """
+    _check_rate_limit(request, "db_read", max_requests=120, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    try:
+        payload = db.list_order_items(client_code=client_code, status=status, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return payload
+
+
+@app.post("/api/db/order-items/send", dependencies=[Depends(_require_api_key)])
+async def api_send_order_items(request: Request, payload: SendOrderPayload):
+    """Mark selected jobs' order_items as sent and write order_send_log."""
+    _check_rate_limit(request, "db_write", max_requests=60, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    try:
+        result = db.send_order_items(
+            client_id=payload.client_id,
+            job_ids=payload.job_ids,
+            note=payload.note or "",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    _audit(
+        request,
+        "order_send",
+        f"client_id={payload.client_id} batch={result.get('batch_id')} items={result.get('item_count')}",
+    )
+    return result
 
 
 @app.get("/api/db/jobs", dependencies=[Depends(_require_api_key)])

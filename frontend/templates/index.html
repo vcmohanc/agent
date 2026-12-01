@@ -8,7 +8,7 @@
   <!-- Non-blocking font load: use media trick so it never stalls page load -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"></noscript>
-  <link rel="stylesheet" href="/static/style.css?v=42" />
+  <link rel="stylesheet" href="/static/style.css?v=48" />
 </head>
 <body>
 
@@ -35,6 +35,10 @@
         <button class="nav-item" data-view="order">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
           <span>発注一覧</span>
+        </button>
+        <button class="nav-item" data-view="send">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          <span>発注送信</span>
         </button>
         <div class="sidebar-section-label">マスタデータ</div>
         <button class="nav-item" data-view="clients">
@@ -317,6 +321,47 @@
         </div>
       </div>
 
+      <!-- SEND ORDER VIEW -->
+      <div class="view hidden" id="viewSend">
+        <div class="order-topbar">
+          <div class="order-topbar-title">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            発注送信
+          </div>
+          <select id="sendClientFilter" class="filter-select" aria-label="取引先">
+            <option value="">取引先を選択…</option>
+          </select>
+          <select id="sendStatusFilter" class="filter-select" aria-label="送信ステータス">
+            <option value="pending">未送信</option>
+            <option value="sent">送信済み</option>
+            <option value="all">すべて</option>
+          </select>
+          <span class="order-row-count" id="sendRowCount">0 件</span>
+          <div class="order-toolbar-actions">
+            <button class="btn-sm" id="sendRefreshBtn" title="再読み込み">↻ 更新</button>
+            <button class="btn-sm btn-primary" id="sendOrderBtn" title="選択した発注を送信" disabled>📤 発注送信</button>
+          </div>
+        </div>
+        <div id="sendBulkBar" class="bulk-bar hidden">
+          <span id="sendBulkCount">0</span> 件選択中
+          <button id="sendBulkClearBtn" class="btn-sm">選択解除</button>
+        </div>
+        <div class="order-sheet-outer">
+          <table class="order-sheet" id="sendSheet">
+            <thead>
+              <tr>
+                <th style="width:32px"><input type="checkbox" id="sendSelectAll" title="すべて選択"></th>
+                <th style="width:40px">No.</th>
+                <!-- dynamic client columns filled by JS -->
+              </tr>
+            </thead>
+            <tbody id="sendSheetBody">
+              <tr><td colspan="3" class="sheet-empty">取引先を選択してください。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- CLIENTS VIEW -->
       <div class="view hidden" id="viewClients">
         <!-- Top bar -->
@@ -399,7 +444,7 @@
           <button class="btn-sm btn-del-rc" id="xlsDelRowBtn" title="選択中の行を削除">- 行削除</button>
           <button class="btn-sm btn-del-rc" id="xlsDelColBtn" title="選択中の列を削除">- 列削除</button>
         </div>
-        <button class="btn-sm btn-save-xls" id="xlsSaveBtn" style="margin-left:auto;flex-shrink:0;white-space:nowrap" disabled title="手動編集内容を保存">💾 保存</button>
+        <button class="btn-sm btn-save-xls" id="xlsSaveBtn" style="margin-left:auto;flex-shrink:0;white-space:nowrap" disabled title="取引先フォーマットに対応する order_items テーブルへ明細を保存">💾 保存</button>
         <button class="btn-sm" id="xlsCsvBtn" style="flex-shrink:0;white-space:nowrap">↓ CSV出力</button>
         <button class="btn-sm btn-danger" id="xlsDeleteOrderBtn" style="flex-shrink:0;white-space:nowrap" title="この発注書データを削除">🗑 削除</button>
       </div>
@@ -565,22 +610,149 @@
 
   <!-- System Settings Modal (Admin Only) -->
   <div class="modal-backdrop hidden" id="settingsModalBackdrop">
-    <div class="modal-box" style="max-width:600px">
-      <div class="modal-title">システム設定 (MySQL 動的保存)</div>
-      <div class="modal-body" style="max-height:65vh;overflow-y:auto">
-        <p style="font-size:12.5px;color:#64748b;margin:0 0 12px;">
-          すべての設定は MySQL (<code>ocr_settings</code>) に保存され、即座に反映されます。
-        </p>
-        <div class="settings-list" id="settingsList"></div>
+    <div class="modal-box settings-modal">
+      <div class="settings-modal-header">
+        <div>
+          <div class="modal-title settings-modal-title">システム設定</div>
+          <p class="settings-modal-sub">MySQL (<code>ocr_settings</code>) に保存 · 保存後すぐ反映</p>
+        </div>
+        <button type="button" class="settings-close-x" id="settingsCancelBtn" aria-label="閉じる">×</button>
+      </div>
+
+      <div class="settings-tabs" role="tablist">
+        <button type="button" class="settings-tab active" data-settings-tab="general" role="tab" aria-selected="true">一般設定</button>
+        <button type="button" class="settings-tab" data-settings-tab="share" role="tab" aria-selected="false">発注データ共有 API</button>
+      </div>
+
+      <div class="modal-body settings-modal-body">
+        <div class="settings-panel" id="settingsPanelGeneral" data-panel="general">
+          <div class="settings-list" id="settingsList"></div>
+        </div>
+
+        <div class="settings-panel hidden" id="settingsPanelShare" data-panel="share">
+          <div class="share-hero">
+            <div class="share-hero-title">order_items テーブル共有</div>
+            <p class="share-hero-desc">
+              取引先ごとの <code>order_items_&lt;code&gt;</code> 明細を、専用 API キーで他の Web アプリへ共有します。
+              CRUD は下のトグルで個別に ON/OFF できます（管理用セッションとは分離）。
+            </p>
+          </div>
+
+          <div class="share-card">
+            <div class="share-card-row">
+              <div>
+                <div class="share-label">共有 API</div>
+                <div class="share-hint">OFF の間はすべての共有エンドポイントが 403 になります</div>
+              </div>
+              <label class="share-toggle">
+                <input type="checkbox" id="orderShareEnabled" />
+                <span class="share-toggle-ui"></span>
+                <span class="share-toggle-text" id="orderShareEnabledLabel">OFF</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="share-card">
+            <div class="share-label">CRUD 権限</div>
+            <div class="share-hint">他アプリに許可する操作。未許可のメソッドは 403 を返します。</div>
+            <div class="share-crud-grid">
+              <label class="share-crud-item">
+                <input type="checkbox" id="orderShareAllowRead" />
+                <span class="share-crud-name">Read</span>
+                <span class="share-crud-verb">GET</span>
+              </label>
+              <label class="share-crud-item">
+                <input type="checkbox" id="orderShareAllowCreate" />
+                <span class="share-crud-name">Create</span>
+                <span class="share-crud-verb">POST</span>
+              </label>
+              <label class="share-crud-item">
+                <input type="checkbox" id="orderShareAllowUpdate" />
+                <span class="share-crud-name">Update</span>
+                <span class="share-crud-verb">PUT</span>
+              </label>
+              <label class="share-crud-item">
+                <input type="checkbox" id="orderShareAllowDelete" />
+                <span class="share-crud-name">Delete</span>
+                <span class="share-crud-verb">DELETE</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="share-card">
+            <div class="share-label">API Key <span class="share-badge">X-API-Key</span></div>
+            <div class="share-hint">他アプリのリクエストヘッダーに設定してください。生成後はこの画面で一度だけ表示されます。</div>
+            <div class="share-key-row">
+              <input class="modal-input settings-input" id="orderShareApiKey" type="password" autocomplete="off" placeholder="未設定 — 「キーを生成」で作成" data-setting-key="order_share_api_key" />
+              <button type="button" class="btn-sm" id="orderShareRevealBtn" title="表示切替">👁</button>
+              <button type="button" class="btn-sm" id="orderShareCopyBtn" title="コピー">コピー</button>
+              <button type="button" class="btn-sm btn-primary" id="orderShareGenerateBtn">キーを生成</button>
+            </div>
+            <div class="share-fresh-key hidden" id="orderShareFreshKeyWrap">
+              <code id="orderShareFreshKey"></code>
+              <button type="button" class="btn-sm" id="orderShareFreshCopyBtn">このキーをコピー</button>
+            </div>
+          </div>
+
+          <div class="share-card">
+            <div class="share-label">共有する取引先</div>
+            <div class="share-hint"><code>*</code> = 全取引先 / またはコードをカンマ区切り（例: <code>haibukiya,national</code>）</div>
+            <input class="modal-input settings-input" id="orderShareClients" type="text" data-setting-key="order_share_clients" placeholder="*" />
+            <div class="share-client-chips" id="orderShareClientChips"></div>
+          </div>
+
+          <div class="share-card">
+            <div class="share-label">CORS オリジン（他 Web アプリ）</div>
+            <div class="share-hint">ブラウザから呼ぶ場合の Origin。<code>*</code> または <code>https://app.example.com</code></div>
+            <input class="modal-input settings-input" id="orderShareCors" type="text" data-setting-key="order_share_cors_origins" placeholder="*" />
+          </div>
+
+          <div class="share-card share-docs">
+            <div class="share-label">エンドポイント</div>
+            <div class="share-endpoint">
+              <span class="share-method">GET</span>
+              <code id="shareEpClients">/api/share/v1/clients</code>
+              <button type="button" class="btn-sm share-copy-ep" data-copy-target="shareEpClients">コピー</button>
+            </div>
+            <div class="share-endpoint">
+              <span class="share-method">GET</span>
+              <code id="shareEpAll">/api/share/v1/order-items?status=all&amp;limit_per_client=500</code>
+              <button type="button" class="btn-sm share-copy-ep" data-copy-target="shareEpAll">コピー</button>
+            </div>
+            <div class="share-endpoint">
+              <span class="share-method">GET</span>
+              <code id="shareEpItems">/api/share/v1/order-items/{client_code}?status=all&amp;limit=500</code>
+              <button type="button" class="btn-sm share-copy-ep" data-copy-target="shareEpItems">コピー</button>
+            </div>
+            <div class="share-endpoint">
+              <span class="share-method share-method-write">POST</span>
+              <code id="shareEpCreate">/api/share/v1/order-items/{client_code}</code>
+              <button type="button" class="btn-sm share-copy-ep" data-copy-target="shareEpCreate">コピー</button>
+            </div>
+            <div class="share-endpoint">
+              <span class="share-method share-method-write">PUT</span>
+              <code id="shareEpUpdate">/api/share/v1/order-items/{client_code}/{id}</code>
+              <button type="button" class="btn-sm share-copy-ep" data-copy-target="shareEpUpdate">コピー</button>
+            </div>
+            <div class="share-endpoint">
+              <span class="share-method share-method-danger">DELETE</span>
+              <code id="shareEpDelete">/api/share/v1/order-items/{client_code}/{id}</code>
+              <button type="button" class="btn-sm share-copy-ep" data-copy-target="shareEpDelete">コピー</button>
+            </div>
+            <pre class="share-curl" id="shareCurlSample"></pre>
+          </div>
+        </div>
+
         <div class="settings-error" id="settingsError" style="display:none;"></div>
       </div>
-      <div class="modal-footer">
-        <button class="btn-sm" id="settingsCancelBtn" type="button">閉じる</button>
+
+      <div class="modal-footer settings-modal-footer">
+        <button class="btn-sm" id="settingsCloseBtn" type="button">閉じる</button>
         <button class="btn-primary modal-save-btn" id="settingsSaveBtn" type="button">設定を保存</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=115"></script>
+  <script src="/static/app.js?v=124"></script>
 </body>
 </html>
