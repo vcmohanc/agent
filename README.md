@@ -31,7 +31,15 @@ ocr-webapp/
 
 ### 1. Install Python 3.10+
 
-### 2. Run setup script
+### 2. Configure environment
+
+```bash
+cp .env.example .env
+# Edit .env — set MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD (required for Docker).
+# For production also set ENVIRONMENT=production and a strong ADMIN_PASSWORD.
+```
+
+### 3. Run setup script (local venv) or Docker
 
 **Windows:**
 ```
@@ -45,13 +53,36 @@ cd ocr-webapp
 bash setup.sh
 ```
 
-### 3. Start the server
+**Docker (local DX — DB on 127.0.0.1:3307):**
+```
+make up
+```
+
+**Docker (production-shaped — DB internal-only):**
+```
+make up-prod
+```
+
+### 4. Start the server (non-Docker)
 
 ```
 python run.py
 ```
 
 Open **http://localhost:8080** in your browser.
+
+### Local vs production environment
+
+| Concern | Local / development | Production |
+|--------|---------------------|------------|
+| `ENVIRONMENT` | `development` (default) | `production` (required) |
+| `ADMIN_PASSWORD` | Optional (insecure default seeded with warning) | **Required** on first boot; known default rejected |
+| `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` | Example values OK on a private machine | Strong unique secrets; weak defaults rejected at startup |
+| `CORS_ORIGINS` | localhost defaults | Explicit origins; `*` **forbidden** |
+| `/docs` OpenAPI | Enabled | Disabled |
+| DB host port | `make up` → `127.0.0.1:3307` | `make up-prod` → none (compose network only) |
+| TLS | HTTP fine for localhost | Terminate TLS at reverse proxy; set `TRUSTED_PROXIES` so cookies get `Secure` |
+| Bind | `BIND_HOST=0.0.0.0` (Docker) | Prefer `127.0.0.1` when not in Docker behind a same-host proxy |
 
 ## API Reference
 

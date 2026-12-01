@@ -37,12 +37,16 @@ except ImportError:
 import uvicorn
 
 if __name__ == "__main__":
-    # Disable reload in Docker (no source changes expected at runtime)
-    in_docker = os.path.exists("/.dockerenv")
+    # Bind address: default 0.0.0.0 (needed inside Docker). For non-Docker
+    # production behind a reverse proxy on the same host, prefer BIND_HOST=127.0.0.1
+    # so the app is not reachable on the public interface over plain HTTP.
+    # TLS terminates at the proxy — this process stays HTTP.
+    bind_host = os.getenv("BIND_HOST", "0.0.0.0").strip() or "0.0.0.0"
+    bind_port = int(os.getenv("PORT", "8080"))
     uvicorn.run(
         "backend.main:app",
-        host="0.0.0.0",
-        port=8080,
+        host=bind_host,
+        port=bind_port,
         reload=False,       # hot-reload disabled: causes constant restarts that orphan in-flight jobs
         log_level="info",
         workers=1,          # OCR models are too large for multi-worker mode

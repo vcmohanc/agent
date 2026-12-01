@@ -31,6 +31,14 @@ from backend import order_items as order_items_mod
 
 logger = logging.getLogger(__name__)
 
+# Known insecure default used only for local/dev when ADMIN_PASSWORD is unset.
+_INSECURE_DEFAULT_ADMIN_PASSWORD = "Narita@2026!"
+
+
+class ConfigurationError(RuntimeError):
+    """Fatal misconfiguration that must abort process startup (do not swallow)."""
+
+
 # Master client list seeded into `ocr_clients`
 CLIENTS_SEED = [
     {
@@ -168,6 +176,9 @@ def init_db() -> bool:
         logger.info("MySQL connected → database '%s'", DB_CONFIG["database"])
         return True
 
+    except ConfigurationError:
+        _pool = None
+        raise
     except Exception as exc:
         logger.warning("MySQL unavailable — running without persistence: %s", exc)
         _pool = None
@@ -2724,7 +2735,9 @@ def _hash_session_token(raw_token: str) -> str:
 def _seed_default_admin(cur) -> None:
     """Seed initial admin account into ocr_users if no users exist yet.
 
-    Requires ADMIN_PASSWORD from the environment — never hardcodes a default.
+    Production (ENVIRONMENT=production) requires a strong ADMIN_PASSWORD and will
+    abort startup rather than seeding the known insecure default. Local/dev may
+    fall back to the default with a loud warning when ADMIN_PASSWORD is unset.
     """
     try:
         cur.execute("SELECT COUNT(*) FROM ocr_users")
@@ -2732,12 +2745,25 @@ def _seed_default_admin(cur) -> None:
         if row and row[0] == 0:
             admin_user = os.getenv("ADMIN_USERNAME", "admin").strip() or "admin"
             admin_pass = os.getenv("ADMIN_PASSWORD", "").strip()
+            environment = os.getenv("ENVIRONMENT", "development").strip().lower()
+            is_production = environment == "production"
             if not admin_pass:
+                if is_production:
+                    raise ConfigurationError(
+                        "ADMIN_PASSWORD is required in production when seeding the initial "
+                        "admin user. Set a strong unique ADMIN_PASSWORD before first boot."
+                    )
                 logger.warning(
-                    "ADMIN_PASSWORD env var is not set — skipping admin seed. "
-                    "Set ADMIN_PASSWORD and restart to create the initial admin user."
+                    "ADMIN_PASSWORD env var is not set — seeding insecure development default "
+                    "password for '%s'. Set ADMIN_PASSWORD before deploying to production.",
+                    admin_user,
                 )
-                return
+                admin_pass = _INSECURE_DEFAULT_ADMIN_PASSWORD
+            elif is_production and admin_pass == _INSECURE_DEFAULT_ADMIN_PASSWORD:
+                raise ConfigurationError(
+                    "ADMIN_PASSWORD must not use the known insecure default in production. "
+                    "Choose a strong unique password."
+                )
             pw_hash = hash_password(admin_pass)
             cur.execute(
                 """
@@ -2747,6 +2773,8 @@ def _seed_default_admin(cur) -> None:
                 (admin_user, "管理者 (Admin)", pw_hash),
             )
             logger.info("Seeded default admin user '%s' into ocr_users", admin_user)
+    except ConfigurationError:
+        raise
     except Exception as exc:
         logger.warning("Could not seed default admin user: %s", exc)
 
