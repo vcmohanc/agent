@@ -23,6 +23,7 @@ DROPDOWN_CODES = [
     "sanchoku",
     "joso",
     "fusui_project",
+    "chiba_auto",
 ]
 
 EXPECTED_PROFILES = {
@@ -36,6 +37,7 @@ EXPECTED_PROFILES = {
     "sanchoku": "generic",
     "joso": "joso",
     "fusui_project": "fusui",
+    "chiba_auto": "chiba_auto",
 }
 
 
@@ -58,6 +60,7 @@ def test_profile_map_matches_dropdown():
     assert "wald_delica" not in client_ocr.CLIENT_OCR_PROFILES
     assert client_ocr.profile_for_code("wald_delica") == "generic"
     assert client_ocr.profile_for_code("chiba santoku") == "generic"
+    assert client_ocr.profile_for_code("chiba_auto") == "chiba_auto"
     print("test_profile_map_matches_dropdown: PASSED")
 
 
@@ -72,7 +75,10 @@ def test_is_client_helpers_are_code_exact():
 
     assert eng._is_santoku_client({"code": "santoku", "name_ja": "三徳"})
     assert not eng._is_santoku_client({"code": "chiba santoku", "name_ja": "千葉_群馬週間発注書"})
+    assert not eng._is_santoku_client({"code": "chiba_auto", "name_ja": "千葉自動発注書"})
     assert not eng._is_santoku_client({"code": "greenwald"})
+    assert eng._is_chiba_auto_client({"code": "chiba_auto", "name_ja": "千葉自動発注書"})
+    assert not eng._is_chiba_auto_client({"code": "chiba santoku"})
 
     assert eng._is_haibukiya_client({"code": "haibukiya"})
     assert eng._is_haibukiya_client({"code": "national"})
@@ -118,6 +124,8 @@ def test_db_helpers_match_profiles():
     assert not db._client_is_greenwald({"code": "worlddelica"})
     assert db._client_is_santoku({"code": "santoku"})
     assert not db._client_is_santoku({"code": "chiba santoku"})
+    assert db._client_is_chiba_auto({"code": "chiba_auto"})
+    assert not db._client_is_chiba_auto({"code": "chiba santoku"})
     assert db._client_is_haibukiya({"code": "national"})
     assert db._client_is_haibukiya({"code": "haibukiya"})
     assert db._client_is_rosen({"code": "rosen"})
@@ -140,6 +148,8 @@ def test_should_extract_respects_selected_client():
     assert not eng._should_extract_santoku({"code": "chiba santoku"}, text)
     assert eng._should_extract_rosen({"code": "rosen"}, text)
     assert not eng._should_extract_rosen({"code": "haibukiya"}, text)
+    assert eng._should_extract_chiba_auto({"code": "chiba_auto"}, "千葉自動発注書 品目")
+    assert not eng._should_extract_chiba_auto({"code": "santoku"}, "千葉自動発注書 品目")
     print("test_should_extract_respects_selected_client: PASSED")
 
 

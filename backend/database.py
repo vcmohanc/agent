@@ -96,6 +96,12 @@ CLIENTS_SEED = [
         "name_en": "Nanohana Coop",
         "keywords": "なのはな,菜の花,nanohana,なのはな生活協同組合",
     },
+    {
+        "code": "chiba_auto",
+        "name_ja": "千葉自動発注書",
+        "name_en": "Chiba Auto Order",
+        "keywords": "千葉自動発注書,千葉成田センター,葛西産直ファーム,chiba_auto,chiba auto",
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -990,6 +996,46 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
+    # 千葉自動発注書: 品目|単位|dates|総計
+    if _client_is_chiba_auto(client_pub):
+        ca_rows = result.get("chiba_auto_extracted_rows")
+        if not (isinstance(ca_rows, list) and ca_rows):
+            try:
+                from backend import ocr_engine as _eng
+                if not result.get("_hai_pdf"):
+                    for key in ("_hai_pdf", "pdf_path", "file_path", "source_path"):
+                        p = result.get(key)
+                        if p:
+                            result["_hai_pdf"] = p
+                            break
+                _eng._attach_chiba_auto_sheet(result, client_pub)
+            except Exception as exc:
+                logger.warning("chiba_auto attach during apply_client_ocr_formatting failed: %s", exc)
+            ca_rows = result.get("chiba_auto_extracted_rows")
+        if isinstance(ca_rows, list) and ca_rows:
+            result["paddle_extracted_rows"] = ca_rows
+            ca_cols = list(ca_rows[0].keys())
+            for tbl in result.get("tables") or []:
+                if isinstance(tbl, dict):
+                    tbl["client_extracted_rows"] = ca_rows
+                    tbl["client_headers"] = ca_cols
+                    tbl["client_header_found_at"] = 0
+            custom_sheets = result.get("custom_sheets")
+            if isinstance(custom_sheets, list):
+                for sheet in custom_sheets:
+                    if not isinstance(sheet, dict):
+                        continue
+                    if "千葉自動" not in str(sheet.get("name") or ""):
+                        continue
+                    rows = sheet.get("rows")
+                    if isinstance(rows, list) and rows:
+                        sheet_cols = [str(c) for c in (rows[0] or [])]
+                        if sheet_cols:
+                            sheet["clientHeaders"] = sheet_cols
+                            sheet["clientHeadingId"] = client_pub["id"]
+                            sheet["hasHeader"] = True
+                            sheet["headerIdx"] = 0
+
     # 三徳: prefer dedicated sheet (商品名/産地/規格/dates/総計) over generic aligner.
     # If engine attach was skipped (old worker / DeepSeek-only path), run it now.
     if _client_is_santoku(client_pub):
@@ -1078,9 +1124,34 @@ def apply_client_ocr_formatting(
                         sheet["hasHeader"] = True
                         sheet["headerIdx"] = 0
 
-    # 風水プロジェクト: 商品コード / 商品名 / 規格数量 / C/S入数 / 数量 / 単価 / 金額.
+    # 風水プロジェクト: 発注日 / 商品コード / 商品名 / 規格数量 / C/S入数 / 数量 / 単価 / 金額.
     fusui_rows = result.get("fusui_extracted_rows")
     if isinstance(fusui_rows, list) and fusui_rows and _client_is_fusui(client_pub):
+        # Backfill 発注日; strip 納品指定日 if an older run added it.
+        try:
+            from backend.ocr_engine import _FUSUI_HEADERS, _fusui_order_date
+            fused = str(result.get("fused_text") or result.get("text") or "")
+            order_date = _fusui_order_date(fused)
+            enriched = []
+            for row in fusui_rows:
+                if not isinstance(row, dict):
+                    continue
+                r = dict(row)
+                r.pop("納品指定日", None)
+                if order_date and not str(r.get("発注日") or "").strip():
+                    r["発注日"] = order_date
+                if "発注日" not in r:
+                    r["発注日"] = order_date or ""
+                ordered = {h: r.get(h, "") for h in _FUSUI_HEADERS}
+                for k, v in r.items():
+                    if k not in ordered and k != "納品指定日":
+                        ordered[k] = v
+                enriched.append(ordered)
+            if enriched:
+                fusui_rows = enriched
+                result["fusui_extracted_rows"] = enriched
+        except Exception:
+            pass
         result["paddle_extracted_rows"] = fusui_rows
         fusui_cols = list(fusui_rows[0].keys())
         for tbl in result.get("tables") or []:
@@ -1095,19 +1166,64 @@ def apply_client_ocr_formatting(
                     continue
                 if "風水" not in str(sheet.get("name") or ""):
                     continue
-                rows = sheet.get("rows")
-                if isinstance(rows, list) and rows:
-                    sheet_cols = [str(c) for c in (rows[0] or [])]
-                    if sheet_cols:
-                        sheet["clientHeaders"] = sheet_cols
-                        sheet["clientHeadingId"] = client_pub["id"]
-                        sheet["hasHeader"] = True
-                        sheet["headerIdx"] = 0
+                # Rebuild sheet grid from enriched dict rows so 発注日 stays first.
+                if fusui_rows and isinstance(fusui_rows[0], dict):
+                    cols = list(fusui_rows[0].keys())
+                    sheet["rows"] = [cols] + [
+                        [str(r.get(c, "") or "") for c in cols] for r in fusui_rows
+                    ]
+                    sheet_cols = cols
+                else:
+                    rows = sheet.get("rows")
+                    sheet_cols = [str(c) for c in ((rows or [[]])[0] or [])] if rows else []
+                if sheet_cols:
+                    sheet["clientHeaders"] = sheet_cols
+                    sheet["clientHeadingId"] = client_pub["id"]
+                    sheet["hasHeader"] = True
+                    sheet["headerIdx"] = 0
 
-    # 常総生協: OCR No. / 商品名 / 規格 / 納品数 / 単価 / 入数 / 発注数.
+    # 常総生協: 発注日 / 納期 / OCR No. / 商品名 / 規格 / 納品数 / 単価 / 入数 / 発注数.
     # Prefer Paddle line extractor over Docling's broken 3-column fax table.
     joso_rows = result.get("joso_extracted_rows")
     if isinstance(joso_rows, list) and joso_rows and _client_is_joso(client_pub):
+        try:
+            from backend.ocr_engine import (
+                _JOSO_TARGET_HEADERS,
+                _joso_delivery_date,
+                _joso_order_date,
+            )
+            fused = str(result.get("fused_text") or result.get("text") or "")
+            order_date = _joso_order_date(fused)
+            nouki = _joso_delivery_date(fused, skip=order_date)
+            enriched = []
+            for row in joso_rows:
+                if not isinstance(row, dict):
+                    continue
+                r = dict(row)
+                # Normalize OCR No. key variants from older extracts / CSV headers.
+                if not str(r.get("OCR No.") or "").strip():
+                    for alt in ("OCR No", "OCRno", "OCRNO", "ocr_no", "OCR番号"):
+                        if str(r.get(alt) or "").strip():
+                            r["OCR No."] = str(r.get(alt)).strip()
+                            break
+                if order_date and not str(r.get("発注日") or "").strip():
+                    r["発注日"] = order_date
+                if nouki and not str(r.get("納期") or "").strip():
+                    r["納期"] = nouki
+                if "発注日" not in r:
+                    r["発注日"] = order_date or ""
+                if "納期" not in r:
+                    r["納期"] = nouki or ""
+                ordered = {h: r.get(h, "") for h in _JOSO_TARGET_HEADERS}
+                for k, v in r.items():
+                    if k not in ordered and k not in ("OCR No", "OCRno", "OCRNO", "ocr_no"):
+                        ordered[k] = v
+                enriched.append(ordered)
+            if enriched:
+                joso_rows = enriched
+                result["joso_extracted_rows"] = enriched
+        except Exception:
+            pass
         result["paddle_extracted_rows"] = joso_rows
         joso_cols = list(joso_rows[0].keys())
         for tbl in result.get("tables") or []:
@@ -1122,14 +1238,20 @@ def apply_client_ocr_formatting(
                     continue
                 if "常総" not in str(sheet.get("name") or ""):
                     continue
-                rows = sheet.get("rows")
-                if isinstance(rows, list) and rows:
-                    sheet_cols = [str(c) for c in (rows[0] or [])]
-                    if sheet_cols:
-                        sheet["clientHeaders"] = sheet_cols
-                        sheet["clientHeadingId"] = client_pub["id"]
-                        sheet["hasHeader"] = True
-                        sheet["headerIdx"] = 0
+                if joso_rows and isinstance(joso_rows[0], dict):
+                    cols = list(joso_rows[0].keys())
+                    sheet["rows"] = [cols] + [
+                        [str(r.get(c, "") or "") for c in cols] for r in joso_rows
+                    ]
+                    sheet_cols = cols
+                else:
+                    rows = sheet.get("rows")
+                    sheet_cols = [str(c) for c in ((rows or [[]])[0] or [])] if rows else []
+                if sheet_cols:
+                    sheet["clientHeaders"] = sheet_cols
+                    sheet["clientHeadingId"] = client_pub["id"]
+                    sheet["hasHeader"] = True
+                    sheet["headerIdx"] = 0
 
     # ローゼン: 商品コード|商品名|入り数|原価|総数|dates (JAN split; 特売/金額 skipped).
     rosen_rows = result.get("rosen_extracted_rows")
@@ -1234,6 +1356,12 @@ def _client_is_santoku(client: Optional[dict]) -> bool:
     """三徳 only — exact code santoku (not chiba santoku)."""
     from backend.client_ocr import client_ocr_profile
     return client_ocr_profile(client) == "santoku"
+
+
+def _client_is_chiba_auto(client: Optional[dict]) -> bool:
+    """千葉自動発注書 — exact code chiba_auto (not 千葉_群馬)."""
+    from backend.client_ocr import client_ocr_profile
+    return client_ocr_profile(client) == "chiba_auto"
 
 
 # ---------------------------------------------------------------------------
@@ -1916,11 +2044,14 @@ def _migrate():
             """
             UPDATE ocr_clients
                SET header_row = 1,
-                   heading_columns = '商品コード, 商品名, 規格数量, C/S入数, 数量, 単価, 金額'
+                   heading_columns = '発注日, 商品コード, 商品名, 規格数量, C/S入数, 数量, 単価, 金額'
              WHERE code = 'fusui_project'
                AND (
                     heading_columns IS NULL OR heading_columns = ''
                     OR heading_columns = '商品名, 規格母目, C/S入数, 単価, 金額, 備考'
+                    OR heading_columns = '商品コード, 商品名, 規格数量, C/S入数, 数量, 単価, 金額'
+                    OR heading_columns LIKE '%納品指定日%'
+                    OR heading_columns NOT LIKE '%発注日%'
                )
             """
         )
@@ -1928,8 +2059,31 @@ def _migrate():
             """
             UPDATE ocr_clients
                SET header_row = 1,
+                   heading_columns = '発注日, 納期, OCR No., 商品名, 規格, 納品数, 単価, 入数, 発注数'
+             WHERE code = 'joso'
+               AND (
+                    heading_columns IS NULL OR heading_columns = ''
+                    OR heading_columns LIKE 'OCRno%'
+                    OR heading_columns LIKE 'OCR No.%'
+                    OR heading_columns NOT LIKE '%発注日%'
+                    OR heading_columns NOT LIKE '%納期%'
+               )
+            """
+        )
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET keywords = '常総,常総生協,joso'
+             WHERE code = 'joso'
+               AND (keywords IS NULL OR keywords LIKE 'OCR%' OR keywords NOT LIKE '%常総%')
+            """
+        )
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
                    heading_columns = '商品コード, 商品名, 規格, 数量, 単価, 金額'
-             WHERE code NOT IN ('fusui_project', 'worlddelica', 'greenwald', 'santoku', 'haibukiya', 'national')
+             WHERE code NOT IN ('fusui_project', 'worlddelica', 'greenwald', 'santoku', 'haibukiya', 'national', 'joso')
                AND (heading_columns IS NULL OR heading_columns = '')
             """
         )
@@ -2084,6 +2238,54 @@ def _migrate():
                SET keywords = REPLACE(REPLACE(keywords, ',三徳', ''), '三徳,', '')
              WHERE code = 'chiba santoku'
                AND keywords LIKE '%三徳%'
+            """
+        )
+        # 千葉_群馬週間発注書: 産地|品目|規格 + sheet weekday dates (no 商品名/総計/(日付列) placeholders).
+        # Do NOT include 千葉自動発注書 — that is a separate client (chiba_auto).
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '産地, 品目, 規格',
+                   skip_patterns = CASE
+                       WHEN skip_patterns IS NULL OR TRIM(skip_patterns) = ''
+                       THEN '休止,箱休止,千葉経由,箱数,ピノファーム,別途FAX'
+                       ELSE skip_patterns
+                   END,
+                   keywords = CASE
+                       WHEN keywords IS NULL OR keywords = '' OR keywords NOT LIKE '%群馬%'
+                       THEN '千葉_群馬週間発注書,千葉群馬,chiba santoku,chiba_gunma'
+                       ELSE REPLACE(REPLACE(keywords, ',千葉自動発注書', ''), '千葉自動発注書,', '')
+                   END
+             WHERE code = 'chiba santoku'
+               AND (
+                    heading_columns IS NULL OR TRIM(heading_columns) = ''
+                    OR heading_columns LIKE '%商品名%'
+                    OR heading_columns LIKE '%日付列%'
+                    OR heading_columns LIKE '%総計%'
+                    OR heading_columns NOT LIKE '%産地%'
+                    OR heading_columns NOT LIKE '%品目%'
+                    OR keywords LIKE '%千葉自動発注書%'
+               )
+            """
+        )
+        # 千葉自動発注書: 品目|単位 + sheet MM/DD weekday cols + 総計.
+        cur.execute(
+            """
+            UPDATE ocr_clients
+               SET header_row = 1,
+                   heading_columns = '品目, 単位',
+                   skip_patterns = CASE
+                       WHEN skip_patterns IS NULL OR TRIM(skip_patterns) = ''
+                       THEN '休止'
+                       ELSE skip_patterns
+                   END,
+                   keywords = CASE
+                       WHEN keywords IS NULL OR keywords = '' OR keywords NOT LIKE '%自動発注%'
+                       THEN '千葉自動発注書,千葉成田センター,葛西産直ファーム,chiba_auto,chiba auto'
+                       ELSE keywords
+                   END
+             WHERE code = 'chiba_auto'
             """
         )
         cur.close()
@@ -2337,7 +2539,10 @@ def _hash_session_token(raw_token: str) -> str:
 
 
 def _seed_default_admin(cur) -> None:
-    """Seed initial admin account into ocr_users if no users exist yet."""
+    """Seed initial admin account into ocr_users if no users exist yet.
+
+    Requires ADMIN_PASSWORD from the environment — never hardcodes a default.
+    """
     try:
         cur.execute("SELECT COUNT(*) FROM ocr_users")
         row = cur.fetchone()
@@ -2346,10 +2551,10 @@ def _seed_default_admin(cur) -> None:
             admin_pass = os.getenv("ADMIN_PASSWORD", "").strip()
             if not admin_pass:
                 logger.warning(
-                    "ADMIN_PASSWORD env var is not set — seeding admin with the insecure "
-                    "default credential. Set ADMIN_PASSWORD before deploying to production."
+                    "ADMIN_PASSWORD env var is not set — skipping admin seed. "
+                    "Set ADMIN_PASSWORD and restart to create the initial admin user."
                 )
-                admin_pass = "Narita@2026!"
+                return
             pw_hash = hash_password(admin_pass)
             cur.execute(
                 """

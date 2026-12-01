@@ -65,21 +65,27 @@ def test_joso_fragmented_header_and_fused_names():
         _box("納品はＡＭ必着でお願い致します。", 40, 560, 200),
         _box("ＰＭになる場合はご連絡下さい。", 260, 560, 200),
     ]
-    sheet = eng._extract_joso_columns({"paddle": {"lines": lines}})
+    fused = "発注日\n2026/11/07\n納期\n2026/11/13 (金)\n"
+    sheet = eng._extract_joso_columns({"paddle": {"lines": lines}, "fused_text": fused})
     assert sheet is not None
-    rows = {r[0]: r for r in sheet["rows"][1:]}
+    assert sheet["rows"][0] == [
+        "発注日", "納期", "OCR No.", "商品名", "規格", "納品数", "単価", "入数", "発注数"
+    ]
+    rows = {r[2]: r for r in sheet["rows"][1:]}
     assert "78" in rows
-    assert rows["78"][1].startswith("レタス")
-    assert "玉" in rows["78"][2]
-    assert rows["78"][3] == "19"
-    assert rows["78"][4] == "170"
-    assert rows["78"][5] == "1"
-    assert rows["78"][6] == "19"
-    assert rows["79"][1] == "サニーレタス"
-    assert rows["91"][1].startswith("大根")
-    assert rows["92"][2].startswith("1/2")
-    assert rows["92"][3] == "29"
-    assert all(not str(r[0]).startswith("納品") for r in sheet["rows"][1:])
+    assert rows["78"][0] == "2026/11/07"
+    assert rows["78"][1].startswith("2026/11/13")
+    assert rows["78"][3].startswith("レタス")
+    assert "玉" in rows["78"][4]
+    assert rows["78"][5] == "19"
+    assert rows["78"][6] == "170"
+    assert rows["78"][7] == "1"
+    assert rows["78"][8] == "19"
+    assert rows["79"][3] == "サニーレタス"
+    assert rows["91"][3].startswith("大根")
+    assert rows["92"][4].startswith("1/2")
+    assert rows["92"][5] == "29"
+    assert all(str(r[2]).isdigit() for r in sheet["rows"][1:])
     print("test_joso_fragmented_header_and_fused_names: PASSED")
 
 
@@ -93,18 +99,25 @@ def test_joso_real_paddle_dump():
     assert sheet is not None
     body = sheet["rows"][1:]
     assert len(body) >= 8
-    by_no = {r[0]: r for r in body}
-    assert by_no["78"][1].startswith("レタス")
-    assert by_no["79"][1] == "サニーレタス"
-    assert "ベビー" in by_no["80"][1]
-    assert by_no["103"][1].startswith("キャベツ")
-    assert by_no["107"][1] == "白菜"
+    by_no = {r[2]: r for r in body}
+    assert by_no["78"][3].startswith("レタス")
+    assert by_no["79"][3] == "サニーレタス"
+    assert "ベビー" in by_no["80"][3]
+    assert by_no["103"][3].startswith("キャベツ")
+    assert by_no["107"][3] == "白菜"
     # Docling garbage must not win after attach
-    out = {"paddle": res["paddle"], "custom_sheets": [], "tables": res.get("tables") or []}
+    out = {
+        "paddle": res["paddle"],
+        "fused_text": res.get("fused_text") or "",
+        "custom_sheets": [],
+        "tables": res.get("tables") or [],
+    }
     assert eng._attach_joso_sheet(out) is True
     assert out["custom_sheets"][0]["name"] == "常総生協 OCR"
     assert out["tables"][0]["source"] == "joso_paddle"
     assert out["joso_extracted_rows"][0]["OCR No."] == "78"
+    assert "発注日" in out["joso_extracted_rows"][0]
+    assert "納期" in out["joso_extracted_rows"][0]
     print("test_joso_real_paddle_dump: PASSED")
 
 
@@ -119,7 +132,21 @@ def test_joso_not_applied_to_other_clients():
     print("test_joso_not_applied_to_other_clients: PASSED")
 
 
+def test_joso_dates_from_csv_fused_text():
+    fused = (
+        "常総生協発注書\n"
+        "発注日\n"
+        "2026/11/07\n"
+        "仕入先別発注連絡表\n"
+        "2026/11/13 (金)\n"
+    )
+    assert eng._joso_order_date(fused) == "2026/11/07"
+    assert eng._joso_delivery_date(fused, skip="2026/11/07").startswith("2026/11/13")
+    print("test_joso_dates_from_csv_fused_text: PASSED")
+
+
 if __name__ == "__main__":
     test_joso_fragmented_header_and_fused_names()
     test_joso_real_paddle_dump()
     test_joso_not_applied_to_other_clients()
+    test_joso_dates_from_csv_fused_text()

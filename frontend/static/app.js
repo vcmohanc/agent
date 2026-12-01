@@ -71,6 +71,7 @@ function _clientOcrProfileLabel(clientOrCode) {
     wald: '専用OCR（ワールドデリカ）',
     greenwald: '専用OCR（グリーンワルド様）',
     santoku: '専用OCR（三徳）',
+    chiba_auto: '専用OCR（千葉自動発注書）',
     rosen: '専用OCR（ローゼン）',
     joso: '専用OCR（常総）',
     chiba_gunma: '専用OCR（千葉_群馬）',
@@ -519,8 +520,22 @@ const HEADING_PRESETS = {
     columns: '品目, 産地, 栽培区分, 規格・入数, 単価/p（税別）, 単価/CS, JANコード, 備考・今週の産地状況'
   },
   fusui: {
-    row: 8,
-    columns: '商品名, 規格母目, C/S入数, 単価, 金額, 備考'
+    row: 1,
+    columns: '発注日, 商品コード, 商品名, 規格数量, C/S入数, 数量, 単価, 金額'
+  },
+  joso: {
+    row: 1,
+    columns: '発注日, 納期, OCR No., 商品名, 規格, 納品数, 単価, 入数, 発注数'
+  },
+  chiba_gunma: {
+    row: 1,
+    // PDF: 産地 | 品目 | 規格(pc) | 納品日 weekdays — dates come from the sheet.
+    columns: '産地, 品目, 規格'
+  },
+  chiba_auto: {
+    row: 1,
+    // PDF: 品目 | 単位 | MM/DD weekdays | 総計 — dates come from the sheet.
+    columns: '品目, 単位'
   },
   standard: {
     row: 1,
@@ -1056,9 +1071,11 @@ function _extractOrderDate(res) {
   const dateRe = /(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)/;
   const compactDate = (s) => String(s || '').replace(/\s+/g, '');
 
-  // Prefer already-extracted 発注日 from dedicated greenwald / client rows.
+  // Prefer already-extracted 発注日 from dedicated greenwald / fusui / joso / client rows.
   const extractedLists = [
     res.greenwald_extracted_rows,
+    res.fusui_extracted_rows,
+    res.joso_extracted_rows,
     res.paddle_extracted_rows,
   ];
   for (const list of extractedLists) {
@@ -1102,16 +1119,19 @@ function _extractOrderDate(res) {
     }
   }
   const text = String(res.fused_text || res.text || '').normalize('NFKC');
-  const m = text.match(/発注日[：:\s]*(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)/);
+  // 風水 fax OCR often misreads 発注日 as 禿注目 / 尭注日 / 死注日.
+  const orderLabelRe = /(?:発|尭|韋|死|禿|飛)?注[日目]|発注/;
+  const m = text.match(/(?:発|尭|韋|死|禿|飛)?注[日目][：:\s]*(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)/);
   if (m) return compactDate(m[1]);
-  // Label and date often land on consecutive OCR lines.
+  // Label and date often land on consecutive OCR / CSV lines (e.g. 禿注目\n2026年11月7日).
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].includes('発注日') || lines[i].includes('店着')) continue;
+    if (!orderLabelRe.test(lines[i]) || /納品|店着|神品/.test(lines[i])) continue;
     const onLine = lines[i].match(dateRe);
     if (onLine) return compactDate(onLine[1]);
-    if (i + 1 < lines.length) {
-      const next = lines[i + 1].match(dateRe);
+    for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+      if (/納品指定|納品場所|納品期所/.test(lines[j])) continue;
+      const next = lines[j].match(dateRe);
       if (next) return compactDate(next[1]);
     }
   }
@@ -1138,6 +1158,150 @@ function _fillOrderDateColumn(headers, bodyRows, res) {
   });
 }
 
+/** Ensure 発注日 exists and is filled for 風水プロジェクト. Never keep 納品指定日. */
+function _fillFusuiDateColumns(headers, bodyRows, res) {
+  let hdrs = Array.isArray(headers) ? headers.map(c => String(c ?? '')) : [];
+  let body = Array.isArray(bodyRows) ? bodyRows.map(r => Array.isArray(r) ? r.slice() : []) : [];
+  // Drop 納品指定日 if an older extract added it.
+  const dropIdx = hdrs
+    .map((h, i) => (String(h).includes('納品指定日') ? i : -1))
+    .filter(i => i >= 0);
+  if (dropIdx.length) {
+    const keep = hdrs.map((_, i) => i).filter(i => !dropIdx.includes(i));
+    hdrs = keep.map(i => hdrs[i]);
+    body = body.map(r => keep.map(i => r[i] ?? ''));
+  }
+  if (!hdrs.some(h => h.includes('発注日'))) {
+    hdrs = ['発注日', ...hdrs];
+    body = body.map(r => ['', ...r]);
+  }
+  body = _fillOrderDateColumn(hdrs, body, res);
+  return { headers: hdrs, body };
+}
+
+function _extractJosoNouki(res) {
+  if (!res) return null;
+  const compact = (s) => String(s || '').replace(/\s+/g, '');
+  const dateRe = /(\d{4}\s*[年\/\.\-]\s*\d{1,2}\s*[月\/\.\-]\s*\d{1,2}\s*日?(?:\s*[\(（]\s*[月火水木金土日]\s*[\)）])?|\d{8}|\d{4}\/\d{1,2}\/\d{1,2})/;
+  const norm = (s) => {
+    const m = String(s || '').match(dateRe);
+    if (!m) return '';
+    let t = compact(m[1]).replace(/[年.\-]/g, '/').replace(/月/g, '/').replace(/日/g, '');
+    if (/^\d{8}$/.test(t)) t = `${t.slice(0,4)}/${t.slice(4,6)}/${t.slice(6,8)}`;
+    const wd = String(s || '').match(/[\(（]\s*([月火水木金土日])\s*[\)）]/);
+    if (wd && !t.includes('(') && !t.includes('（')) t = `${t}(${wd[1]})`;
+    return t;
+  };
+  const skip = compact(_extractOrderDate(res) || '').replace(/\//g, '');
+  for (const list of [res.joso_extracted_rows, res.paddle_extracted_rows]) {
+    if (!Array.isArray(list)) continue;
+    for (const row of list) {
+      if (!row || typeof row !== 'object') continue;
+      const v = norm(row['納期'] || row['納品日'] || '');
+      if (v && compact(v).replace(/\(/g, '').replace(/\)/g, '').replace(/\//g, '') !== skip) return v;
+    }
+  }
+  const text = String(res.fused_text || res.text || '').normalize('NFKC');
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/納期|納品日|納品/.test(lines[i]) || /発注日/.test(lines[i])) continue;
+    const onLine = norm(lines[i]);
+    if (onLine && compact(onLine).replace(/[()（）\/]/g, '') !== skip) return onLine;
+    for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+      if (/発注日/.test(lines[j])) continue;
+      const next = norm(lines[j]);
+      if (next && compact(next).replace(/[()（）\/]/g, '') !== skip) return next;
+    }
+  }
+  // Weekday-marked date that isn't 発注日.
+  for (const ln of lines) {
+    if (/発注/.test(ln)) continue;
+    if (!/[\(（]\s*[月火水木金土日]\s*[\)）]/.test(ln)) continue;
+    const v = norm(ln);
+    if (v && compact(v).replace(/[()（）\/]/g, '') !== skip) return v;
+  }
+  return null;
+}
+
+/** Ensure 発注日 / 納期 / OCR No. for 常総 — 発注日 always first; never drop blanks when CSV has values. */
+function _fillJosoMetaColumns(headers, bodyRows, res) {
+  let hdrs = Array.isArray(headers) ? headers.map(c => String(c ?? '')) : [];
+  let body = Array.isArray(bodyRows) ? bodyRows.map(r => Array.isArray(r) ? r.slice() : []) : [];
+
+  // Normalize OCR No. header name.
+  hdrs = hdrs.map(h => (/^ocr\s*no\.?$/i.test(String(h).replace(/\s+/g, '')) || h === 'OCRno' ? 'OCR No.' : h));
+
+  // Rebuild in fixed order: 発注日 → 納期 → OCR No. → remaining product columns.
+  const preferred = ['発注日', '納期', 'OCR No.'];
+  const findIdx = (name) => {
+    if (name === 'OCR No.') return hdrs.findIndex(h => h === 'OCR No.' || /^ocr/i.test(h));
+    return hdrs.findIndex(h => String(h).includes(name));
+  };
+  const used = new Set();
+  const newHdrs = [];
+  const indexMap = [];
+  for (const name of preferred) {
+    const idx = findIdx(name);
+    if (idx >= 0) {
+      newHdrs.push(hdrs[idx]);
+      indexMap.push(idx);
+      used.add(idx);
+    } else {
+      newHdrs.push(name);
+      indexMap.push(-1);
+    }
+  }
+  hdrs.forEach((h, i) => {
+    if (used.has(i)) return;
+    newHdrs.push(h);
+    indexMap.push(i);
+  });
+  body = body.map(r => {
+    const src = Array.isArray(r) ? r : [];
+    return indexMap.map(i => (i >= 0 ? (src[i] ?? '') : ''));
+  });
+  hdrs = newHdrs;
+
+  body = _fillOrderDateColumn(hdrs, body, res);
+
+  const noukiIdx = hdrs.findIndex(h => h.includes('納期'));
+  if (noukiIdx >= 0) {
+    let nouki = '';
+    for (const row of body) {
+      const v = String((row || [])[noukiIdx] || '').trim();
+      if (v) { nouki = v; break; }
+    }
+    if (!nouki) nouki = _extractJosoNouki(res) || '';
+    if (nouki) {
+      body = body.map(r => {
+        const copy = Array.isArray(r) ? r.slice() : [];
+        while (copy.length < hdrs.length) copy.push('');
+        if (!String(copy[noukiIdx] || '').trim()) copy[noukiIdx] = nouki;
+        return copy;
+      });
+    }
+  }
+
+  // OCR No. — never leave empty when the cell/name starts with digits.
+  const ocrIdx = hdrs.findIndex(h => h === 'OCR No.' || /^ocr/i.test(h));
+  const nameIdx = hdrs.findIndex(h => h.includes('商品名'));
+  if (ocrIdx >= 0) {
+    body = body.map(r => {
+      const copy = Array.isArray(r) ? r.slice() : [];
+      while (copy.length < hdrs.length) copy.push('');
+      if (String(copy[ocrIdx] || '').trim()) return copy;
+      const name = nameIdx >= 0 ? String(copy[nameIdx] || '').trim() : '';
+      const m = name.match(/^(\d{2,4})(.+)$/);
+      if (m && /[ぁ-んァ-ン一-龯A-Za-z(（]/.test(m[2])) {
+        copy[ocrIdx] = m[1];
+        if (nameIdx >= 0) copy[nameIdx] = m[2].trim();
+      }
+      return copy;
+    });
+  }
+  return { headers: hdrs, body };
+}
+
 function _applyClientHeadingToSheet(sheet, client) {
   if (!sheet || !client) return false;
   const cols = _parseClientHeadingCols(client);
@@ -1145,11 +1309,32 @@ function _applyClientHeadingToSheet(sheet, client) {
     showToast(`${client.name_ja || client.code} has no heading columns configured`, true);
     return false;
   }
-  // 灰吹屋 / ローゼン: client config owns the fixed left columns only.
+  // 常総: physically reorder columns — 発注日 first (labels alone leave data misaligned).
+  if (_isJosoClient(client)) {
+    const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
+    let hdr = Array.isArray(sheet.rows?.[hIdx])
+      ? sheet.rows[hIdx].map(c => String(c ?? ''))
+      : cols.slice();
+    let body = (sheet.rows || [])
+      .filter((_, i) => i !== hIdx)
+      .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
+    const resCtx = typeof _xlsResult !== 'undefined' ? _xlsResult : (typeof currentResult !== 'undefined' ? currentResult : null);
+    const filled = _fillJosoMetaColumns(hdr.length ? hdr : cols, body, resCtx);
+    sheet.rows = [filled.headers, ...filled.body];
+    sheet.hasHeader = true;
+    sheet.headerIdx = 0;
+    sheet.clientHeaders = filled.headers.slice();
+    sheet.clientHeadingId = client.id;
+    _markXlsDirty(true);
+    _renderXlsGrid(sheet);
+    _updateXlsClientBarUI();
+    return true;
+  }
+  // 灰吹屋 / ローゼン / 千葉_群馬: client config owns the fixed left columns only.
   // Keep this sheet's date headers so another week's template cannot cover
   // 入り数/原価/総数 or the delivery quantities.
   // なのはな: trust OCR headers (注文No|商品名|規格容量|納入価格|date|C / P|総数).
-  if (_isHaibukiyaClient(client) || _isRosenClient(client) || _isNanohanaClient(client)) {
+  if (_isHaibukiyaClient(client) || _isRosenClient(client) || _isNanohanaClient(client) || _isChibaGunmaWeeklyClient(client) || _isChibaAutoClient(client)) {
     const hIdx = (sheet.hasHeader && sheet.headerIdx >= 0) ? sheet.headerIdx : 0;
     const rowHdr = Array.isArray(sheet.rows?.[hIdx]) ? sheet.rows[hIdx].map(c => String(c || '')) : [];
     if (_isNanohanaClient(client)) {
@@ -1162,6 +1347,66 @@ function _applyClientHeadingToSheet(sheet, client) {
         sheet.clientHeaders = _nanohanaDualHeaders(upper.length ? upper : lower, lower);
       } else {
         sheet.clientHeaders = rowHdr.map(c => String(c || ''));
+      }
+    } else if (_isChibaAutoClient(client)) {
+      // PDF: 品目 | 単位 | MM/DD weekdays | 総計 — keep sheet dates.
+      const preferFixed = ['品目', '単位'];
+      const maxCols = Math.max(rowHdr.length, ...(sheet.rows || []).map(r => r.length), preferFixed.length);
+      const merged = [];
+      for (let ci = 0; ci < maxCols; ci++) {
+        const cell = String(rowHdr[ci] || '');
+        if (ci < preferFixed.length && !_isChibaGunmaDateHeader(cell) && !/^総計$|^合計$/.test(cell)) {
+          merged.push(preferFixed[ci]);
+        } else if (cell) {
+          merged.push(_formatHeadingWithDate(cell, sheet));
+        } else {
+          merged.push('');
+        }
+      }
+      while (merged.length && !merged[merged.length - 1]) merged.pop();
+      sheet.clientHeaders = merged;
+      if (Array.isArray(sheet.rows?.[hIdx])) {
+        const hdrRow = sheet.rows[hIdx].map(c => String(c ?? ''));
+        for (let ci = 0; ci < preferFixed.length && ci < hdrRow.length; ci++) {
+          const cell = String(hdrRow[ci] || '');
+          if (!_isChibaGunmaDateHeader(cell) && !/^総計$|^合計$/.test(cell)) {
+            hdrRow[ci] = preferFixed[ci];
+          }
+        }
+        sheet.rows[hIdx] = hdrRow;
+      }
+    } else if (_isChibaGunmaWeeklyClient(client)) {
+      // PDF: 産地 | 品目 | 規格 | weekday dates — never overlay template onto date cols.
+      const preferFixed = ['産地', '品目', '規格'];
+      const maxCols = Math.max(rowHdr.length, ...(sheet.rows || []).map(r => r.length), preferFixed.length);
+      const merged = [];
+      for (let ci = 0; ci < maxCols; ci++) {
+        const cell = String(rowHdr[ci] || '');
+        if (/^\(?日付列\)?$/i.test(cell)) {
+          // Keep slot but don't show placeholder — prefer existing date formatting.
+          merged.push(_formatHeadingWithDate(cell, sheet) || cell);
+          continue;
+        }
+        if (ci < preferFixed.length && !_isChibaGunmaDateHeader(cell) && !/^総計$|^合計$/.test(cell)) {
+          merged.push(preferFixed[ci]);
+        } else if (cell) {
+          merged.push(_formatHeadingWithDate(cell, sheet));
+        } else {
+          merged.push('');
+        }
+      }
+      while (merged.length && !merged[merged.length - 1]) merged.pop();
+      sheet.clientHeaders = merged;
+      // Sync header row labels so grid body headers match (産地/品目/規格).
+      if (Array.isArray(sheet.rows?.[hIdx])) {
+        const hdrRow = sheet.rows[hIdx].map(c => String(c ?? ''));
+        for (let ci = 0; ci < preferFixed.length && ci < Math.max(hdrRow.length, preferFixed.length); ci++) {
+          const cell = String(hdrRow[ci] || '');
+          if (!_isChibaGunmaDateHeader(cell) && !/^総計$|^合計$/.test(cell)) {
+            hdrRow[ci] = preferFixed[ci];
+          }
+        }
+        sheet.rows[hIdx] = hdrRow;
       }
     } else {
       const fixedCols = cols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
@@ -1433,6 +1678,20 @@ function _buildSheets(result) {
 }
 
 const _DOW_CHARS = ['日', '月', '火', '水', '木', '金', '土'];
+
+/** True for delivery/qty date headers like 9/21月, 9/21(月), or bare 月–日. */
+function _isDateColumn(header) {
+  if (!header) return false;
+  const h = String(header).replace(/\s/g, '');
+  if (!h) return false;
+  // Nanohana / generic date field name
+  if (/^(date|日付|納品日|発注日|配達日)$/i.test(h)) return true;
+  // 9/21月, 9/21(月), 9/21（月）, 9月21日, bare weekday
+  return /\d{1,2}\/\d{1,2}[月火水木金土日]/.test(h) ||
+         /\d{1,2}\/\d{1,2}[\(（][月火水木金土日][\)）]/.test(h) ||
+         /\d{1,2}月\d{1,2}日/.test(h) ||
+         /^[月火水木金土日]$/.test(h);
+}
 
 function _parseWeekdayHeadingToken(raw) {
   if (raw == null) return null;
@@ -2356,21 +2615,39 @@ function _renderXlsGrid(sheet) {
     });
   }
 
+  const _xlsClient = (typeof _getXlsSelectedClient === 'function') ? _getXlsSelectedClient() : null;
+  const _sheetName = String(sheet.name || '');
+  const _isChibaAutoSheet = _isChibaAutoClient(_xlsClient)
+    || /千葉自動発注書/.test(_sheetName);
+  // Do not match 千葉自動発注書 via bare 「週間発注書」.
+  const _isChibaGunmaSheet = !_isChibaAutoSheet && (
+    _isChibaGunmaWeeklyClient(_xlsClient)
+    || /千葉[_・]?群馬週間発注書|千葉[_・]?群馬/.test(_sheetName)
+  );
   // detect date columns for row filtering (qty days — not bare 「変更」 labels)
   const _dateColIndices = [];
   for (let _ci = 0; _ci < maxCols; _ci++) {
     const h = _resolveSheetColHeading(sheet, _ci);
     if (/^変更$/.test(String(h || '').trim())) continue;
+    if (_isChibaGunmaSheet || _isChibaAutoSheet) {
+      if (_isChibaGunmaDateHeader(h) && !/^\(?日付列\)?$/i.test(String(h || '').trim())
+          && !/^納品日$/i.test(String(h || '').trim()) && !/^曜日$/i.test(String(h || '').trim())) {
+        _dateColIndices.push(_ci);
+      }
+      continue;
+    }
     if (_isDateColumn(h) || _parseWeekdayHeadingToken(h)) _dateColIndices.push(_ci);
   }
-  const _xlsClient = (typeof _getXlsSelectedClient === 'function') ? _getXlsSelectedClient() : null;
-  const _isChibaGunmaSheet = _isChibaGunmaWeeklyClient(_xlsClient)
-    || /千葉[_・]?群馬|週間発注書/.test(String(sheet.name || ''));
-  // 灰吹屋 / ナショナル / 千葉_群馬週間発注書: hide rows with no qty in any date column.
-  const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || '')) || _isChibaGunmaSheet;
+  // 灰吹屋 / ナショナル / 千葉_群馬 / 千葉自動: hide rows with no qty in any date column.
+  const _isQtyFilterSheet = /灰吹屋|ナショナル/.test(String(sheet.name || '')) || _isChibaGunmaSheet || _isChibaAutoSheet;
   const _shouldHideRow = (rowCells) => {
     // 千葉_群馬: 箱休止 / 千葉経由 / 箱数 / ピノファーム FAX note → drop the whole row.
     if (_isChibaGunmaSheet && _chibaGunmaShouldSkipRow(rowCells)) return true;
+    // 千葉自動発注書: 「休止」 in a date column → drop the whole row.
+    if (_isChibaAutoSheet) {
+      const hdrs = Array.from({ length: maxCols }, (_, ci) => _resolveSheetColHeading(sheet, ci) || '');
+      if (_chibaAutoHasKyushiInDateCols(hdrs, rowCells)) return true;
+    }
     if (_dateColIndices.length < 2) return false;
     const name0 = String(rowCells[0] ?? '').trim();
     // Skip section banners (葉物類 / 根菜類 / …) — no product / date data.
@@ -2380,6 +2657,12 @@ function _renderXlsGrid(sheet) {
     )) return true;
     const datesBlank = _dateColIndices.every(ci => {
       const v = String(rowCells[ci] ?? '').trim();
+      if (_isChibaAutoSheet) {
+        // Empty / 休止 / unit text in a date cell → blank (need a real number).
+        if (_chibaGunmaDateValueBlank(v)) return true;
+        if (/^[ＰＰCＳScｓs\/\s]+$/i.test(v) || /^(ＣＳ|CS|ＰＣ|PC|pc|箱|本|kg|ＫＧ)$/i.test(v)) return true;
+        return !/^\d+$/.test(v);
+      }
       if (_isChibaGunmaSheet) return _chibaGunmaDateValueBlank(v);
       return v === '' || v === '0' || v === '-' || v === '変更';
     });
@@ -2397,7 +2680,7 @@ function _renderXlsGrid(sheet) {
   // data row — always show something rather than a blank grid.
   const _nonHdrRows = rows.filter((_, ri) => !(hasHeader && ri === headerIdx));
   const _applyRowFilter = _isQtyFilterSheet
-    ? ((_dateColIndices.length >= 2 || _isChibaGunmaSheet) && _nonHdrRows.some(r => !_shouldHideRow(r)))
+    ? ((_dateColIndices.length >= 2 || _isChibaGunmaSheet || _isChibaAutoSheet) && _nonHdrRows.some(r => !_shouldHideRow(r)))
     : (_nonHdrRows.length > 0 && _nonHdrRows.some(r => !_shouldHideRow(r)));
 
   let visibleRowNum = 0;
@@ -2611,14 +2894,16 @@ function _renderFusuiHanchuView(result, wrap, selClient) {
   };
 
   const ateleLine     = findLine('宛先');
-  const hatuchuLine   = findLine('発注日');
+  const hatuchuLine   = allMetaLines.find(l => /(?:発|尭|韋|死|禿|飛)?注[日目]|発注日/.test(l) && !/納品|神品/.test(l)) || '';
   const nohinDateLine = findLine('納品指定日', '納品日');
   const nohinPlaceLine= findLine('納品場所');
   const postalLine    = findLine('〒');
   const telLine       = findLine('TEL', 'Tel', '電話');
   const faxLine       = findLine('FAX', 'Fax');
 
-  const orderDate  = extractVal(hatuchuLine, '発注日');
+  const orderDate  = _extractOrderDate(result)
+    || extractVal(hatuchuLine, '発注日', '禿注目', '尭注日', '死注日')
+    || '';
   const nohinDate  = extractVal(nohinDateLine, '納品指定日', '納品日');
   const nohinPlace = extractVal(nohinPlaceLine, '納品場所');
   const vendor     = extractVal(ateleLine, '宛先') || (preambleLines[1] || '');
@@ -2809,6 +3094,7 @@ function _clientOcrProfile(client) {
   if (code === 'worlddelica') return 'wald';
   if (code === 'greenwald') return 'greenwald';
   if (code === 'santoku') return 'santoku';
+  if (code === 'chiba_auto' || code === 'chiba_jidou') return 'chiba_auto';
   if (code === 'chiba santoku' || code === 'chiba_santoku' || /^chiba[_-]?gunma$/.test(code)) return 'chiba_gunma';
   if (code === 'rosen') return 'rosen';
   if (code === 'joso' || code === 'jososeikyo') return 'joso';
@@ -2826,9 +3112,83 @@ function _isSantokuClient(client) {
   if (_clientOcrProfile(client) === 'santoku') return true;
   const code = String(client.code || '').trim().toLowerCase();
   if (code === 'santoku') return true;
-  // Never treat 千葉_群馬 / chiba santoku as 三徳 dedicated OCR.
-  if (/chiba|群馬|gunma/.test(`${code} ${client.name_ja || ''}`)) return false;
+  // Never treat 千葉_群馬 / 千葉自動 / chiba santoku as 三徳 dedicated OCR.
+  if (/chiba|群馬|gunma|自動発注/.test(`${code} ${client.name_ja || ''}`)) return false;
   return false;
+}
+
+function _isChibaAutoClient(client) {
+  if (!client) return false;
+  if (_clientOcrProfile(client) === 'chiba_auto') return true;
+  const code = String(client.code || '').trim().toLowerCase();
+  const name = String(client.name_ja || '');
+  if (code === 'chiba_auto' || code === 'chiba_jidou') return true;
+  // Distinct from 千葉_群馬週間発注書.
+  if (/群馬|chiba\s*santoku|chiba[_-]?gunma/i.test(`${code} ${name}`)) return false;
+  return /千葉自動発注書|chiba.?auto/i.test(`${code} ${name}`);
+}
+
+/** Date-column indices for 千葉自動発注書 (fallback: cols after 品目/単位). */
+function _chibaAutoDateColIndices(headers) {
+  const hdrs = headers || [];
+  const idxs = hdrs
+    .map((h, i) => (_isChibaGunmaDateHeader(h) ? i : -1))
+    .filter(i => i >= 0);
+  if (idxs.length) return idxs;
+  // Skip 品目/単位/総計 — treat middle cols as dates.
+  return hdrs
+    .map((h, i) => {
+      const s = String(h || '').trim();
+      if (/^品目$|^単位$|^総計$|^合計$/.test(s)) return -1;
+      if (i <= 1) return -1;
+      return i;
+    })
+    .filter(i => i >= 0 && !/^総計$|^合計$/.test(String(hdrs[i] || '').trim()));
+}
+
+function _chibaAutoDateCellBlank(v) {
+  const raw = String(v ?? '').trim();
+  if (!raw || raw === '-' || /休止/.test(raw)) return true;
+  if (/^(ＣＳ|CS|ＰＣ|PC|pc|箱|本|kg|ＫＧ)$/i.test(raw.replace(/\s+/g, ''))) return true;
+  if (/^[ＰＰCＳScｓs\/\s]+$/i.test(raw)) return true;
+  return !/\d/.test(raw);
+}
+
+/** True when any date-column cell contains 「休止」 (skip whole row). */
+function _chibaAutoHasKyushiInDateCols(headers, row) {
+  const cells = row || [];
+  const dateIdxs = _chibaAutoDateColIndices(headers);
+  if (dateIdxs.length) {
+    return dateIdxs.some(ci => String(cells[ci] ?? '').includes('休止'));
+  }
+  return cells.slice(2).some(c => String(c ?? '').includes('休止'));
+}
+
+/** True when every date column is empty / non-numeric. */
+function _chibaAutoAllDateColsEmpty(headers, row) {
+  const cells = row || [];
+  const dateIdxs = _chibaAutoDateColIndices(headers);
+  if (!dateIdxs.length) return false;
+  return dateIdxs.every(ci => _chibaAutoDateCellBlank(cells[ci]));
+}
+
+/** Drop rows with 「休止」 in dates, or all date columns empty (千葉自動発注書). */
+function _filterChibaAutoKyushiRows(headers, bodyRows) {
+  const hdrs = (headers || []).map(h => String(h ?? ''));
+  const body = (bodyRows || [])
+    .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
+    .filter(r => r.some(v => String(v).trim()))
+    .filter(r => !_chibaAutoHasKyushiInDateCols(hdrs, r))
+    .filter(r => !_chibaAutoAllDateColsEmpty(hdrs, r));
+  return { headers: hdrs, body };
+}
+
+function _isJosoClient(client) {
+  if (!client) return false;
+  if (_clientOcrProfile(client) === 'joso') return true;
+  const code = String(client.code || '').trim().toLowerCase();
+  const name = String(client.name_ja || '');
+  return code === 'joso' || code === 'jososeikyo' || name.includes('常総');
 }
 
 function _isNanohanaClient(client) {
@@ -2870,6 +3230,18 @@ function _chibaGunmaDateValueBlank(v) {
   if (!raw || raw === '0' || raw === '-' || raw === '変更') return true;
   const n = _normSkipCellText(raw);
   return n === '箱休止' || n === '休止' || n === '千葉経由' || n.includes('箱数');
+}
+
+/** True for 千葉_群馬 weekday / MM/DD / N月N日 date headers (and legacy "(日付列)"). */
+function _isChibaGunmaDateHeader(h) {
+  const s = String(h ?? '').trim();
+  if (!s) return false;
+  if (/^\(?日付列\)?$/i.test(s) || /^納品日$/i.test(s) || /^曜日$/i.test(s)) return true;
+  if (_parseWeekdayHeadingToken(s)) return true;
+  if (_isDateColumn(s)) return true;
+  if (/^\d{1,2}\s*[\/\.\-]\s*\d{1,2}/.test(s)) return true;
+  if (/\d{1,2}\s*月\s*\d{1,2}\s*日/.test(s)) return true;
+  return false;
 }
 
 function _isChibaGunmaWeeklyClient(client) {
@@ -3069,10 +3441,86 @@ function _alignRowsToWaldColumns(headers, bodyRows) {
 function _buildClientExtractedSheet(sheets, client) {
   if (!client) return null;
   const cols = _parseClientHeadingCols(client);
-  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isRosenClient(client) && !_isGreenwaldClient(client) && !_isSantokuClient(client) && !_isChibaGunmaWeeklyClient(client)) return null;
+  if (!cols.length && !_isWaldClient(client) && !_isHaibukiyaClient(client) && !_isRosenClient(client) && !_isGreenwaldClient(client) && !_isSantokuClient(client) && !_isChibaGunmaWeeklyClient(client) && !_isChibaAutoClient(client) && !_isJosoClient(client) && !_isFusuiClient(client)) return null;
 
   const mainSheet = sheets.find(s => s.name !== 'Full Text') || sheets[0];
   if (!mainSheet || !mainSheet.rows || mainSheet.rows.length < 2) return null;
+
+  // 千葉自動発注書: clone OCR sheet (品目|単位|dates|総計).
+  if (_isChibaAutoClient(client)) {
+    const caSheet = sheets.find(s => s && String(s.name || '').includes('千葉自動'))
+      || sheets.find(s => s && s.name !== 'Full Text' && Array.isArray(s.rows)
+        && (s.rows[0] || []).some(c => /品目/.test(String(c || '')) && (s.rows[0] || []).some(x => _isChibaGunmaDateHeader(x))))
+      || mainSheet;
+    const caRows = caSheet?.rows;
+    if (Array.isArray(caRows) && caRows.length > 1) {
+      const hdrIdx = (caSheet.hasHeader && caSheet.headerIdx >= 0) ? caSheet.headerIdx : 0;
+      let hdr = (caRows[hdrIdx] || []).map(c => String(c ?? ''));
+      const preferFixed = ['品目', '単位'];
+      const firstDatePos = hdr.findIndex(h => _isChibaGunmaDateHeader(h));
+      const fixedCount = firstDatePos > 0 ? Math.min(firstDatePos, preferFixed.length) : preferFixed.length;
+      for (let ci = 0; ci < fixedCount; ci++) {
+        if (!_isChibaGunmaDateHeader(hdr[ci]) && !/^総計$|^合計$/.test(String(hdr[ci] || '').trim())) {
+          hdr[ci] = preferFixed[ci] || hdr[ci];
+        }
+      }
+      while (hdr.length < 2) hdr.push(preferFixed[hdr.length] || '');
+      for (let ci = 0; ci < 2; ci++) {
+        if (!_isChibaGunmaDateHeader(hdr[ci]) && !/^総計$|^合計$/.test(String(hdr[ci] || '').trim())) {
+          hdr[ci] = preferFixed[ci];
+        }
+      }
+      const rawBody = caRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []));
+      const filtered = _filterChibaAutoKyushiRows(hdr, rawBody);
+      hdr = filtered.headers;
+      const body = filtered.body;
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
+    return null;
+  }
+
+  // 常総: clone OCR sheet; force 発注日 → 納期 → OCR No. first (never append 発注日 last via date remapper).
+  if (_isJosoClient(client)) {
+    const josoSheet = sheets.find(s => s && String(s.name || '').includes('常総'))
+      || mainSheet;
+    const josoRows = josoSheet?.rows;
+    if (Array.isArray(josoRows) && josoRows.length > 1) {
+      const hdrIdx = (josoSheet.hasHeader && josoSheet.headerIdx >= 0) ? josoSheet.headerIdx : 0;
+      let hdr = (josoRows[hdrIdx] || []).map(c => String(c ?? ''));
+      let body = josoRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
+        .filter(r => r.some(v => String(v).trim()));
+      const resCtx = typeof _xlsResult !== 'undefined' ? _xlsResult : (typeof currentResult !== 'undefined' ? currentResult : null);
+      const filled = _fillJosoMetaColumns(hdr, body, resCtx);
+      hdr = filled.headers;
+      body = filled.body;
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
+    return null;
+  }
 
   if (_isWaldClient(client)) {
     const rows0 = mainSheet.rows;
@@ -3225,6 +3673,38 @@ function _buildClientExtractedSheet(sheets, client) {
     return null;
   }
 
+  // 風水プロジェクト: keep letterhead 発注日 on every product row.
+  if (_isFusuiClient(client)) {
+    const fusuiSheet = sheets.find(s => s && String(s.name || '') === '風水プロジェクト OCR')
+      || sheets.find(s => s && String(s.name || '').includes('風水'))
+      || mainSheet;
+    const fusuiRows = fusuiSheet?.rows;
+    if (Array.isArray(fusuiRows) && fusuiRows.length > 1) {
+      const hdrIdx = (fusuiSheet.hasHeader && fusuiSheet.headerIdx >= 0) ? fusuiSheet.headerIdx : 0;
+      let hdr = (fusuiRows[hdrIdx] || []).map(c => String(c ?? ''));
+      let body = fusuiRows
+        .filter((_, ri) => ri !== hdrIdx)
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
+        .filter(r => r.some(v => String(v).trim()));
+      const resCtx = typeof _xlsResult !== 'undefined' ? _xlsResult : (typeof currentResult !== 'undefined' ? currentResult : null);
+      const filled = _fillFusuiDateColumns(hdr, body, resCtx);
+      hdr = filled.headers;
+      body = filled.body;
+      if (body.length) {
+        return {
+          name: (client.name_ja || client.code || '') + ' 発注書',
+          rows: [hdr, ...body],
+          hasHeader: true,
+          headerIdx: 0,
+          customHeaders: [],
+          clientHeaders: hdr.slice(),
+          clientHeadingId: client.id != null ? client.id : null,
+        };
+      }
+    }
+    return null;
+  }
+
   // ローゼン: clone OCR sheet (商品コード|商品名|規格|数量|単価|dates; no 特売/金額).
   // Keep sparse blank day cells — do not remap through generic heading aligner.
   if (_isRosenClient(client)) {
@@ -3292,35 +3772,45 @@ function _buildClientExtractedSheet(sheets, client) {
     return null;
   }
 
-  // 千葉_群馬 (三徳): clone the backend OCR sheet (商品名|産地|規格|dates|総計).
+  // 千葉_群馬: clone OCR sheet as 産地|品目|規格|weekday dates (PDF layout).
   if (_isChibaGunmaWeeklyClient(client)) {
-    const _cgHasDates = r => (r || []).filter(c => /^\d{1,2}[\/\.\-]\d{1,2}/.test(String(c ?? '').trim())).length >= 3;
+    const _cgHasDates = r => (r || []).filter(c => _isChibaGunmaDateHeader(c)).length >= 3;
     let cgSheet = sheets.find(s => s && /千葉[_・]?群馬.*OCR/i.test(String(s.name || '')));
     if (!cgSheet) {
       cgSheet = sheets.find(s => s && s.name !== 'Full Text' && Array.isArray(s.rows)
-        && s.rows.slice(0, 5).some(_cgHasDates));
+        && s.rows.slice(0, 8).some(_cgHasDates));
+    }
+    if (!cgSheet) {
+      // Prefer a sheet that already looks like 産地/品目 rows (千葉/群馬 in col0).
+      cgSheet = sheets.find(s => s && s.name !== 'Full Text' && Array.isArray(s.rows)
+        && s.rows.some(r => /^(千葉|群馬)/.test(String((r || [])[0] || '').trim())));
     }
     const cgRows = cgSheet && Array.isArray(cgSheet.rows) ? cgSheet.rows : null;
     if (cgRows && cgRows.length > 1) {
       let hdrIdx = (cgSheet.hasHeader && cgSheet.headerIdx >= 0) ? cgSheet.headerIdx : 0;
       if (!(/千葉[_・]?群馬.*OCR/i.test(String(cgSheet.name || '')))) {
-        for (let ri = 0; ri < Math.min(5, cgRows.length); ri++) {
+        for (let ri = 0; ri < Math.min(8, cgRows.length); ri++) {
           if (_cgHasDates(cgRows[ri])) { hdrIdx = ri; break; }
         }
       }
-      const hdr = (cgRows[hdrIdx] || []).map(c => String(c ?? ''));
-      (function _normalizeHdr() {
-        const _cgDateRe = /^\d{1,2}[\/\.\-]\d{1,2}/;
-        const firstDatePos = hdr.findIndex(h => _cgDateRe.test(String(h).trim()));
-        if (firstDatePos > 0) {
-          const fixedCols = _parseClientHeadingCols(client);
-          for (let ci = 0; ci < firstDatePos && ci < fixedCols.length; ci++) hdr[ci] = fixedCols[ci];
+      let hdr = (cgRows[hdrIdx] || []).map(c => String(c ?? ''));
+      // Force left labels; keep real weekday dates; drop "(日付列)" placeholder header text.
+      const preferFixed = ['産地', '品目', '規格'];
+      const firstDatePos = hdr.findIndex(h => _isChibaGunmaDateHeader(h));
+      const fixedCount = firstDatePos > 0 ? Math.min(firstDatePos, preferFixed.length) : preferFixed.length;
+      for (let ci = 0; ci < fixedCount; ci++) {
+        if (!_isChibaGunmaDateHeader(hdr[ci]) && !/^総計$|^合計$/.test(String(hdr[ci] || '').trim())) {
+          hdr[ci] = preferFixed[ci] || hdr[ci];
         }
-        const lastDatePos = hdr.reduce((last, h, i) => _cgDateRe.test(String(h).trim()) ? i : last, -1);
-        if (lastDatePos >= 0 && lastDatePos < hdr.length - 1 && !/総計|合計/.test(hdr[hdr.length - 1])) {
-          hdr[hdr.length - 1] = '総計';
+      }
+      // Ensure 産地/品目/規格 exist even when OCR header row was missing left labels.
+      while (hdr.length < 3) hdr.push(preferFixed[hdr.length] || '');
+      for (let ci = 0; ci < 3; ci++) {
+        if (!_isChibaGunmaDateHeader(hdr[ci]) && !/^総計$|^合計$/.test(String(hdr[ci] || '').trim())) {
+          hdr[ci] = preferFixed[ci];
         }
-      })();
+      }
+      hdr = hdr.map(h => (/^\(?日付列\)?$/i.test(String(h).trim()) ? '' : h));
       const body = cgRows
         .filter((_, ri) => ri !== hdrIdx)
         .map(r => (Array.isArray(r) ? r.map(c => String(c ?? '')) : []))
@@ -3433,20 +3923,40 @@ function _buildClientExtractedSheet(sheets, client) {
   // columns, e.g. 10/12… then 11/9…). Prefer the sheet's own delivery week.
   const fixedCols = [];
   const fixedIndices = [];
+  const _isCg = _isChibaGunmaWeeklyClient(client);
   cols.forEach((col, i) => {
-    if (_isDateColumn(col) || _parseWeekdayHeadingToken(col)) return;
+    if (_isCg) {
+      if (_isChibaGunmaDateHeader(col) || /^総計$|^合計$/.test(String(col).trim())) return;
+    } else if (_isDateColumn(col) || _parseWeekdayHeadingToken(col)) {
+      return;
+    }
     fixedCols.push(col);
     fixedIndices.push(colIndices[i]);
   });
   const sourceDateIdx = [];
   hdrRow.forEach((cell, ci) => {
-    if (_isDateColumn(cell) || _parseWeekdayHeadingToken(cell)) sourceDateIdx.push(ci);
+    if (_isCg ? _isChibaGunmaDateHeader(cell) : (_isDateColumn(cell) || _parseWeekdayHeadingToken(cell))) {
+      sourceDateIdx.push(ci);
+    }
   });
   let outHeader;
   let outIndices;
   if (sourceDateIdx.length) {
-    outHeader = fixedCols.concat(sourceDateIdx.map(ci => hdrRow[ci]));
-    outIndices = fixedIndices.concat(sourceDateIdx);
+    if (_isCg) {
+      // PDF order is positional: 産地 | 品目 | 規格 | dates (ignore wrong OCR labels).
+      const firstDate = Math.min(...sourceDateIdx);
+      const leftCount = Math.min(Math.max(firstDate, 3), 3);
+      const left = ['産地', '品目', '規格'].slice(0, leftCount);
+      while (left.length < 3) left.push(['産地', '品目', '規格'][left.length]);
+      outHeader = left.concat(sourceDateIdx.map(ci => hdrRow[ci]));
+      outIndices = [0, 1, 2].concat(sourceDateIdx);
+    } else {
+      outHeader = fixedCols.concat(sourceDateIdx.map(ci => hdrRow[ci]));
+      outIndices = fixedIndices.concat(sourceDateIdx);
+    }
+  } else if (_isCg) {
+    outHeader = ['産地', '品目', '規格'];
+    outIndices = [0, 1, 2];
   } else {
     outHeader = cols.slice();
     outIndices = colIndices.slice();
@@ -4541,18 +5051,23 @@ document.querySelectorAll(".toggle").forEach(btn => {
   }
 })();
 
+/** Activate a results tab by data-tab id (e.g. "tables"). */
+function _activateResultTab(tabId) {
+  const target = String(tabId || "tables");
+  document.querySelectorAll(".tab").forEach(t => {
+    const on = t.dataset.tab === target && !t.classList.contains("hidden");
+    t.classList.toggle("active", on);
+    t.setAttribute("aria-selected", String(on));
+  });
+  document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+  const panel = document.getElementById("tab-" + target);
+  if (panel) panel.classList.remove("hidden");
+}
+
 // Tab switching
 document.querySelectorAll(".tab").forEach(tab => {
   tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach(t => {
-      t.classList.remove("active");
-      t.setAttribute("aria-selected", "false");
-    });
-    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
-    tab.classList.add("active");
-    tab.setAttribute("aria-selected", "true");
-    const panel = document.getElementById("tab-" + tab.dataset.tab);
-    if (panel) panel.classList.remove("hidden");
+    _activateResultTab(tab.dataset.tab);
   });
 });
 
@@ -4623,7 +5138,9 @@ document.getElementById("processBtn").addEventListener("click", async () => {
   currentResult = null;
   const saveBtn = document.getElementById("saveDbBtn");
   if (saveBtn) {
-    saveBtn.disabled = true;
+    saveBtn.disabled = false;
+    saveBtn.setAttribute("aria-disabled", "true");
+    saveBtn.classList.add("is-disabled");
     saveBtn.textContent = "DBに保存";
     saveBtn.classList.remove("saved");
   }
@@ -4694,7 +5211,38 @@ document.getElementById("processBtn").addEventListener("click", async () => {
     setProgress(100, "Complete");
     await sleep(300);
     document.getElementById("progressWrap").classList.add("hidden");
-    renderResults(currentResult);
+    if (currentJobId && currentResult && !currentResult.job_id) {
+      currentResult.job_id = currentJobId;
+    }
+    try {
+      renderResults(currentResult);
+    } catch (renderErr) {
+      console.error("renderResults failed", renderErr);
+      document.getElementById("resultsCard")?.classList.remove("hidden");
+      showToast("結果表示でエラーが発生しましたが、DB保存は試せます。", true, 5000);
+    }
+    // Re-assert Tables as the default view after all result panels are filled.
+    _activateResultTab("tables");
+    _enableSaveDbButton();
+    // Persist automatically so Job History / 発注一覧 update without relying on a click.
+    // Button remains available to re-save / jump to 発注一覧.
+    try {
+      const saved = await saveCurrentResultToDb({ navigate: false, silent: true });
+      if (saved) {
+        _enableSaveDbButton();
+        const btn = document.getElementById("saveDbBtn");
+        if (btn) {
+          btn.classList.add("saved");
+          btn.textContent = "保存済み ✓";
+        }
+        showToast(`DBに自動保存しました（${saved.filename || "OCR結果"}）`, false, 3500);
+      } else {
+        showToast("自動保存に失敗しました。『DBに保存』を押してください。", true, 5000);
+      }
+    } catch (saveErr) {
+      console.error("auto-save after OCR failed", saveErr);
+      showToast("自動保存に失敗しました。『DBに保存』を押してください。", true, 5000);
+    }
 
   } catch (err) {
     document.getElementById("progressWrap").classList.add("hidden");
@@ -5143,11 +5691,17 @@ function renderResults(res, opts = {}) {
   const santokuSheet = _isSantokuClient(activeClient)
     ? customSheets.find(s => s && s.name === '三徳 OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
+  const chibaAutoSheet = _isChibaAutoClient(activeClient)
+    ? customSheets.find(s => s && String(s.name || '').includes('千葉自動') && Array.isArray(s.rows) && s.rows.length > 1)
+    : null;
   const rosenSheet = _isRosenClient(activeClient)
     ? customSheets.find(s => s && s.name === 'ローゼン OCR' && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
   const fusuiSheet = _isFusuiClient(activeClient)
     ? customSheets.find(s => s && s.name === '風水プロジェクト OCR' && Array.isArray(s.rows) && s.rows.length > 1)
+    : null;
+  const josoSheet = _isJosoClient(activeClient)
+    ? customSheets.find(s => s && String(s.name || '').includes('常総') && Array.isArray(s.rows) && s.rows.length > 1)
     : null;
   const haiSheet = _isHaibukiyaClient(activeClient)
     ? customSheets.find(s => s && /^(灰吹屋 OCR|ナショナル麻布 OCR)$/.test(String(s.name || '')) && Array.isArray(s.rows) && s.rows.length > 1)
@@ -5174,6 +5728,14 @@ function renderResults(res, opts = {}) {
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
       esc(santokuSheet.name || '三徳'), sHeaders, sBody, true
     );
+  } else if (chibaAutoSheet) {
+    const cIdx = chibaAutoSheet.headerIdx >= 0 ? chibaAutoSheet.headerIdx : 0;
+    const cHeaders = (chibaAutoSheet.rows[cIdx] || []).map(c => String(c ?? ''));
+    const cBody = chibaAutoSheet.rows.slice(cIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const filtered = _filterChibaAutoKyushiRows(cHeaders, cBody);
+    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
+      esc(chibaAutoSheet.name || '千葉自動発注書'), filtered.headers, filtered.body, true
+    );
   } else if (rosenSheet) {
     // Keep sparse blank day qty — do not shift cols via generic remapper.
     // Rosen-only: never show 特売 / 金額.
@@ -5193,10 +5755,23 @@ function renderResults(res, opts = {}) {
     );
   } else if (fusuiSheet) {
     const fIdx = fusuiSheet.headerIdx >= 0 ? fusuiSheet.headerIdx : 0;
-    const fHeaders = (fusuiSheet.rows[fIdx] || []).map(c => String(c ?? ''));
-    const fBody = fusuiSheet.rows.slice(fIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    let fHeaders = (fusuiSheet.rows[fIdx] || []).map(c => String(c ?? ''));
+    let fBody = fusuiSheet.rows.slice(fIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const filled = _fillFusuiDateColumns(fHeaders, fBody, res);
+    fHeaders = filled.headers;
+    fBody = filled.body;
     document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
       esc(fusuiSheet.name || '風水プロジェクト'), fHeaders, fBody, true
+    );
+  } else if (josoSheet) {
+    const jIdx = josoSheet.headerIdx >= 0 ? josoSheet.headerIdx : 0;
+    let jHeaders = (josoSheet.rows[jIdx] || []).map(c => String(c ?? ''));
+    let jBody = josoSheet.rows.slice(jIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+    const filled = _fillJosoMetaColumns(jHeaders, jBody, res);
+    jHeaders = filled.headers;
+    jBody = filled.body;
+    document.getElementById("tablesOutput").innerHTML = renderHtmlTableBlock(
+      esc(josoSheet.name || '常総生協'), jHeaders, jBody, true
     );
   } else if (haiSheet) {
     const hIdx = haiSheet.headerIdx >= 0 ? haiSheet.headerIdx : 0;
@@ -5235,14 +5810,20 @@ function renderResults(res, opts = {}) {
         allKeys.unshift('発注日');
       }
       const orderDate = _isGreenwaldClient(activeClient) ? (_extractOrderDate(res) || '') : '';
-      const bodyRows2D = paddleExtracted.map(row => allKeys.map(k => {
+      let bodyRows2D = paddleExtracted.map(row => allKeys.map(k => {
         if (k === '発注日' || String(k).includes('発注日')) {
           return row[k] || orderDate || '';
         }
         return row[k] || '';
       }));
-      document.getElementById("tablesOutput").innerHTML =
-        renderHtmlTableBlock('Table 1', allKeys, bodyRows2D, true);
+      if (_isChibaAutoClient(activeClient)) {
+        const filtered = _filterChibaAutoKyushiRows(allKeys, bodyRows2D);
+        document.getElementById("tablesOutput").innerHTML =
+          renderHtmlTableBlock('Table 1', filtered.headers, filtered.body, true);
+      } else {
+        document.getElementById("tablesOutput").innerHTML =
+          renderHtmlTableBlock('Table 1', allKeys, bodyRows2D, true);
+      }
     } else {
       const recon = reconstructTableFromBbox(res.paddle?.lines);
       document.getElementById("tablesOutput").innerHTML = recon
@@ -5268,10 +5849,14 @@ function renderResults(res, opts = {}) {
         });
         const headerCols = allKeys;
         const orderDate = _extractOrderDate(res);
-        const bodyRows2D = backendExtracted.map(row => allKeys.map(k => {
+        let bodyRows2D = backendExtracted.map(row => allKeys.map(k => {
           if (k === '発注日' && !row[k] && orderDate) return orderDate;
           return row[k] || '';
         }));
+        if (_isChibaAutoClient(activeClient)) {
+          const filtered = _filterChibaAutoKyushiRows(headerCols, bodyRows2D);
+          return renderHtmlTableBlock(caption, filtered.headers, filtered.body, true);
+        }
         return renderHtmlTableBlock(caption, headerCols, bodyRows2D, true);
       }
 
@@ -5359,7 +5944,46 @@ function renderResults(res, opts = {}) {
     const hasClientHeading = !!(activeClient && _parseClientHeadingCols(activeClient).length > 0);
 
     let tableSections = [];
-    if (customSheets.length > 0 && !tables.length) {
+    // 風水: always emit 発注日 + product cols from the dedicated sheet (never drop / misalign).
+    if (_isFusuiClient(activeClient) && fusuiSheet) {
+      const fIdx = fusuiSheet.headerIdx >= 0 ? fusuiSheet.headerIdx : 0;
+      let fHeaders = (fusuiSheet.rows[fIdx] || []).map(c => String(c ?? ''));
+      let fBody = fusuiSheet.rows.slice(fIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+      const filled = _fillFusuiDateColumns(fHeaders, fBody, res);
+      fHeaders = filled.headers;
+      fBody = filled.body;
+      const maxCols = Math.max(1, fHeaders.length, ...fBody.map(r => r.length));
+      const hdrCsv = Array.from({ length: maxCols }, (_, ci) => q(fHeaders[ci] ?? '')).join(",");
+      const bodyCsv = fBody.map(r =>
+        Array.from({ length: maxCols }, (_, ci) => q(r[ci] ?? '')).join(",")
+      ).join("\r\n");
+      tableSections = [`# ${fusuiSheet.name || '風水プロジェクト OCR'}\r\n${hdrCsv}${bodyCsv ? '\r\n' + bodyCsv : ''}`];
+    } else if (_isJosoClient(activeClient) && josoSheet) {
+      // 常総: always emit 発注日 / 納期 / OCR No. (never drop / misalign from heading remap).
+      const jIdx = josoSheet.headerIdx >= 0 ? josoSheet.headerIdx : 0;
+      let jHeaders = (josoSheet.rows[jIdx] || []).map(c => String(c ?? ''));
+      let jBody = josoSheet.rows.slice(jIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+      const filled = _fillJosoMetaColumns(jHeaders, jBody, res);
+      jHeaders = filled.headers;
+      jBody = filled.body;
+      const maxCols = Math.max(1, jHeaders.length, ...jBody.map(r => r.length));
+      const hdrCsv = Array.from({ length: maxCols }, (_, ci) => q(jHeaders[ci] ?? '')).join(",");
+      const bodyCsv = jBody.map(r =>
+        Array.from({ length: maxCols }, (_, ci) => q(r[ci] ?? '')).join(",")
+      ).join("\r\n");
+      tableSections = [`# ${josoSheet.name || '常総生協 OCR'}\r\n${hdrCsv}${bodyCsv ? '\r\n' + bodyCsv : ''}`];
+    } else if (_isChibaAutoClient(activeClient) && chibaAutoSheet) {
+      const cIdx = chibaAutoSheet.headerIdx >= 0 ? chibaAutoSheet.headerIdx : 0;
+      const cHeaders = (chibaAutoSheet.rows[cIdx] || []).map(c => String(c ?? ''));
+      const cBody = chibaAutoSheet.rows.slice(cIdx + 1).map(r => (r || []).map(c => String(c ?? '')));
+      const filtered = _filterChibaAutoKyushiRows(cHeaders, cBody);
+      const maxCols = Math.max(1, filtered.headers.length, ...filtered.body.map(r => r.length));
+      const hdrCsv = Array.from({ length: maxCols }, (_, ci) => q(filtered.headers[ci] ?? '')).join(",");
+      const bodyCsv = filtered.body.map(r =>
+        Array.from({ length: maxCols }, (_, ci) => q(r[ci] ?? '')).join(",")
+      ).join("\r\n");
+      tableSections = [`# ${chibaAutoSheet.name || '千葉自動発注書 OCR'}\r\n${hdrCsv}${bodyCsv ? '\r\n' + bodyCsv : ''}`];
+    } else if (customSheets.length > 0 && !tables.length) {
       tableSections = customSheets.map((s, si) => {
         const caption = s.name || `Sheet ${si + 1}`;
         const hIdx = (s.hasHeader && s.headerIdx >= 0 && s.headerIdx < s.rows.length) ? s.headerIdx : 0;
@@ -5507,6 +6131,30 @@ function renderResults(res, opts = {}) {
           allKeys = prefer.filter(k => allKeys.includes(k)).concat(allKeys.filter(k => !prefer.includes(k)));
           allKeys = allKeys.filter(k => k !== '特価' && k !== '入数');
         }
+      } else if (_isJosoClient(activeClient)) {
+        // 常総: 発注日 always first, then 納期, OCR No., product cols.
+        allKeys = [];
+        res.paddle_extracted_rows.forEach(row => {
+          Object.keys(row).forEach(k => { if (!allKeys.includes(k)) allKeys.push(k); });
+        });
+        const prefer = ['発注日', '納期', 'OCR No.', '商品名', '規格', '納品数', '単価', '入数', '発注数'];
+        // Normalize OCR No. variants into one key.
+        const ocrKey = allKeys.find(k => k === 'OCR No.' || /^ocr\s*no\.?$/i.test(String(k).replace(/\s+/g, '')) || k === 'OCRno');
+        if (ocrKey && ocrKey !== 'OCR No.') {
+          allKeys = allKeys.map(k => (k === ocrKey ? 'OCR No.' : k));
+          res.paddle_extracted_rows.forEach(row => {
+            if (row && row[ocrKey] != null && row['OCR No.'] == null) {
+              row['OCR No.'] = row[ocrKey];
+            }
+          });
+        }
+        allKeys = prefer.filter(k => allKeys.includes(k) || k === '発注日' || k === '納期' || k === 'OCR No.')
+          .concat(allKeys.filter(k => !prefer.includes(k)));
+        // Ensure leading trio even when older rows omit them.
+        ['OCR No.', '納期', '発注日'].forEach(k => {
+          if (!allKeys.includes(k)) allKeys.unshift(k);
+        });
+        allKeys = ['発注日', '納期', 'OCR No.', ...allKeys.filter(k => k !== '発注日' && k !== '納期' && k !== 'OCR No.')];
       } else {
         const fixed = _clientCols.filter(c => !_parseWeekdayHeadingToken(c) && !_isDateColumn(c));
         const templateDates = _clientCols.filter(c => _parseWeekdayHeadingToken(c) || _isDateColumn(c));
@@ -5521,7 +6169,16 @@ function renderResults(res, opts = {}) {
           allKeys = allKeys.filter(k => !drop.has(k));
         }
       }
-      if (allKeys.length) { _ocrCols = allKeys; _ocrDataRows = res.paddle_extracted_rows.map(row => allKeys.map(k => row[k] || '')); }
+      if (allKeys.length) {
+        let dataRows = res.paddle_extracted_rows.map(row => allKeys.map(k => row[k] || ''));
+        if (_isJosoClient(activeClient)) {
+          const filled = _fillJosoMetaColumns(allKeys, dataRows, res);
+          allKeys = filled.headers;
+          dataRows = filled.body;
+        }
+        _ocrCols = allKeys;
+        _ocrDataRows = dataRows;
+      }
     }
 
     // Priority 2: client_extracted_rows from Docling tables
@@ -5566,22 +6223,18 @@ function renderResults(res, opts = {}) {
 
   if (!preserveTab) {
     // Always default to Tables tab after OCR completes.
-    document.querySelectorAll(".tab").forEach(t => {
-      const isDefault = t.dataset.tab === "tables";
-      t.classList.toggle("active", isDefault);
-      t.setAttribute("aria-selected", String(isDefault));
-    });
-    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
-    const defaultPanel = document.getElementById("tab-tables");
-    if (defaultPanel) defaultPanel.classList.remove("hidden");
+    _activateResultTab("tables");
   }
+  // Prefer upload job_id; fall back to result.job_id so Save stays enabled.
   if (res.job_id) currentJobId = res.job_id;
+  if (currentJobId && res && !res.job_id) res.job_id = currentJobId;
+  currentResult = res;
   const saveBtn = document.getElementById("saveDbBtn");
   if (saveBtn) {
-    saveBtn.disabled = !currentJobId;
-    saveBtn.textContent = "DBに保存";
     saveBtn.classList.remove("saved");
+    saveBtn.textContent = "DBに保存";
   }
+  _enableSaveDbButton();
   const dlToggle = document.getElementById("dlToggle");
   if (dlToggle) dlToggle.disabled = false;
   if (!preserveTab) {
@@ -5676,128 +6329,214 @@ async function _goToOrderListAfterSave(savedJobId) {
   }
 }
 
-// Save to DB / Copy / Download buttons
-const saveDbBtn = document.getElementById("saveDbBtn");
-if (saveDbBtn) {
-  saveDbBtn.addEventListener("click", async () => {
-    if (!currentResult || !currentJobId) {
-      showToast("保存するOCR結果がありません。", true);
-      return;
-    }
+function _sanitizeResultForSave(result) {
+  if (!result || typeof result !== "object") return {};
+  let clean;
+  try {
+    clean = JSON.parse(JSON.stringify(result));
+  } catch (_) {
+    clean = { ...result };
+  }
+  delete clean._hai_pdf;
+  delete clean.source_path;
+  delete clean._wald_image;
+  if (currentJobId && !clean.job_id) clean.job_id = currentJobId;
+  return clean;
+}
 
-    // Always persist the latest spreadsheet edits (even if Excel Save was skipped).
+function _formatSaveErrorDetail(err) {
+  if (!err) return "Save failed";
+  if (typeof err === "string") return err;
+  if (Array.isArray(err.detail)) {
+    return err.detail.map(d => d.msg || JSON.stringify(d)).join("; ");
+  }
+  if (err.detail != null) {
+    return typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail);
+  }
+  return err.message || "Save failed";
+}
+
+function _enableSaveDbButton() {
+  const btn = document.getElementById("saveDbBtn");
+  if (!btn) return;
+  btn.type = "button";
+  // Use aria-disabled (not the disabled attribute) so clicks still fire and can show a toast.
+  const canSave = !!(currentJobId && currentResult);
+  btn.disabled = false;
+  btn.setAttribute("aria-disabled", canSave ? "false" : "true");
+  btn.classList.toggle("is-disabled", !canSave);
+  if (canSave && btn.classList.contains("saved")) {
+    // keep "saved" label after a successful save until next OCR
+  } else if (!btn.classList.contains("saved")) {
+    btn.textContent = "DBに保存";
+  }
+}
+
+/**
+ * Persist current OCR result to MySQL.
+ * @param {{ navigate?: boolean, silent?: boolean }} opts
+ * @returns {Promise<object|null>} saved payload or null
+ */
+async function saveCurrentResultToDb(opts = {}) {
+  const { navigate = true, silent = false } = opts;
+  const btn = document.getElementById("saveDbBtn");
+
+  if (!currentResult || !currentJobId) {
+    if (!silent) showToast("保存するOCR結果がありません。先に OCR を実行してください。", true);
+    return null;
+  }
+
+  try {
     currentResult = _applyOpenXlsEditsToResult({ ...currentResult });
+  } catch (e) {
+    console.warn("apply xls edits before save failed", e);
+  }
 
-    const resolvedCid = _resolveSaveClientId(currentResult);
-    if (!resolvedCid || !(resolvedCid > 0)) {
+  const resolvedCid = _resolveSaveClientId(currentResult);
+  if (!resolvedCid || !(resolvedCid > 0)) {
+    if (!silent) {
       showToast("取引先 (Client) を選択してから DB に保存してください（必須）", true);
-      document.getElementById('uploadClientSelect')?.focus();
-      return;
+      document.getElementById("uploadClientSelect")?.focus();
     }
+    return null;
+  }
 
-    saveDbBtn.disabled = true;
-    const prevLabel = saveDbBtn.textContent;
-    saveDbBtn.textContent = "保存中…";
+  if (btn) {
+    btn.setAttribute("aria-disabled", "true");
+    btn.classList.add("is-disabled");
+    btn.textContent = "保存中…";
+  }
 
-    const filename = (selectedFile && selectedFile.name) || currentResult.filename || "unknown";
-    if (!currentResult.client || Number(currentResult.client.id) !== Number(resolvedCid)) {
-      const picked = (_xlsAllClients || []).find(c => String(c.id) === String(resolvedCid));
-      if (picked) currentResult.client = { ...picked };
-    }
-    // なのはな: strip 特価 / 入数 from extracted rows before saving to DB
-    if (_isNanohanaClient(currentResult.client) && Array.isArray(currentResult.nanohana_extracted_rows)) {
-      currentResult = {
-        ...currentResult,
-        nanohana_extracted_rows: currentResult.nanohana_extracted_rows.map(row => {
-          const r = { ...row };
-          delete r['特価'];
-          delete r['入数'];
-          return r;
-        }),
-      };
-    }
-    const payload = {
-      filename,
-      engine: selectedEngine,
-      client_id: resolvedCid,
-      result: currentResult,
+  const filename = (selectedFile && selectedFile.name) || currentResult.filename || "unknown";
+  if (!currentResult.client || Number(currentResult.client.id) !== Number(resolvedCid)) {
+    const picked = (_xlsAllClients || []).find(c => String(c.id) === String(resolvedCid));
+    if (picked) currentResult.client = { ...picked };
+  }
+  if (_isNanohanaClient(currentResult.client) && Array.isArray(currentResult.nanohana_extracted_rows)) {
+    currentResult = {
+      ...currentResult,
+      nanohana_extracted_rows: currentResult.nanohana_extracted_rows.map(row => {
+        const r = { ...row };
+        delete r["特価"];
+        delete r["入数"];
+        return r;
+      }),
     };
+  }
 
-    async function doSave(base) {
-      return fetch(`${base}/api/ocr/save/${encodeURIComponent(currentJobId)}`, {
+  const payload = {
+    filename,
+    engine: selectedEngine,
+    client_id: Number(resolvedCid),
+    result: _sanitizeResultForSave(currentResult),
+  };
+
+  async function doSave(base) {
+    return fetch(`${base}/api/ocr/save/${encodeURIComponent(currentJobId)}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  try {
+    let r = await doSave(API_BASE);
+
+    if (r && r.status === 503) {
+      if (btn) btn.textContent = "再接続中…";
+      const reconResp = await fetch(`${API_BASE}/api/db/reconnect`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-    }
-
-    try {
-      let r = await doSave(API_BASE);
-
-      if (r.status === 503) {
-        saveDbBtn.textContent = "再接続中…";
-        const reconResp = await fetch(`${API_BASE}/api/db/reconnect`, { method: "POST" }).catch(() => null);
-
-        if (!reconResp || reconResp.status === 404) {
-          saveDbBtn.textContent = "別サーバー…";
-          const altBase = window.location.origin.replace(/:808\d$/, ":8081");
-          try {
-            const r2 = await doSave(altBase);
-            if (r2.ok) {
-              r = r2;
-            } else {
-              const e2 = await r2.json().catch(() => ({ detail: r2.statusText }));
-              throw new Error(e2.detail || "Save failed on fallback server");
-            }
-          } catch {
-            showToast(
-              "データベースに接続できません。restart_server.bat を実行してから再試行してください。",
-              true, 7000
-            );
-            saveDbBtn.textContent = prevLabel;
-            saveDbBtn.disabled = false;
-            return;
-          }
-        } else {
-          const recon = await reconResp.json().catch(() => null);
-          if (!recon?.connected) {
-            showToast("データベース再接続に失敗しました。MariaDB が起動しているか確認してください。", true, 7000);
-            saveDbBtn.textContent = prevLabel;
-            saveDbBtn.disabled = false;
-            return;
-          }
-          saveDbBtn.textContent = "保存中…";
+        credentials: "same-origin",
+      }).catch(() => null);
+      if (reconResp && reconResp.ok) {
+        const recon = await reconResp.json().catch(() => null);
+        if (recon?.connected) {
+          if (btn) btn.textContent = "保存中…";
           r = await doSave(API_BASE);
         }
       }
-
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({ detail: r.statusText }));
-        throw new Error(err.detail || "Save failed");
+      if (r && r.status === 503) {
+        const altBase = window.location.origin.replace(/:808\d$/, ":8081");
+        if (altBase !== window.location.origin && altBase !== API_BASE) {
+          if (btn) btn.textContent = "別サーバー…";
+          const r2 = await doSave(altBase).catch(() => null);
+          if (r2) r = r2;
+        }
       }
-      const saved = await r.json();
-      if (saved.client) {
-        currentResult.client = saved.client;
-      }
-      if (typeof _markXlsDirty === 'function') _markXlsDirty(false);
-
-      saveDbBtn.classList.add("saved");
-      saveDbBtn.textContent = "保存済み ✓";
-      const clientTxt = saved.client
-        ? ` → ${saved.client.name_ja}${saved.client.name_en ? ' / ' + saved.client.name_en : ''}`
-        : "";
-      showToast(`「${saved.filename}」をDBに保存しました${clientTxt}`);
-
-      // Soft handoff to 発注一覧 (no full page reload — keeps session state).
-      if (typeof window._onJobSaved === "function") window._onJobSaved(saved, currentResult);
-      await _goToOrderListAfterSave(saved.job_id);
-    } catch (err) {
-      saveDbBtn.textContent = prevLabel;
-      showToast("保存に失敗しました: " + err.message, true);
-    } finally {
-      saveDbBtn.disabled = false;
     }
-  });
+
+    if (!r) throw new Error("サーバーに接続できません");
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ detail: r.statusText || String(r.status) }));
+      throw new Error(_formatSaveErrorDetail(err));
+    }
+
+    const saved = await r.json();
+    if (saved.client) currentResult.client = saved.client;
+    if (saved.job_id) {
+      currentJobId = saved.job_id;
+      if (currentResult) currentResult.job_id = saved.job_id;
+    }
+    if (typeof _markXlsDirty === "function") _markXlsDirty(false);
+
+    if (btn) {
+      btn.classList.add("saved");
+      btn.textContent = "保存済み ✓";
+    }
+    if (!silent) {
+      const clientTxt = saved.client
+        ? ` → ${saved.client.name_ja}${saved.client.name_en ? " / " + saved.client.name_en : ""}`
+        : "";
+      showToast(`「${saved.filename}」をDBに保存しました${clientTxt}`, false, 4500);
+    }
+
+    try {
+      if (typeof window._onJobSaved === "function") window._onJobSaved(saved, currentResult);
+    } catch (e) {
+      console.warn("onJobSaved failed", e);
+    }
+    if (navigate) {
+      try {
+        await _goToOrderListAfterSave(saved.job_id);
+      } catch (navErr) {
+        console.warn("post-save navigation failed", navErr);
+        if (!silent) showToast("DB保存は完了しました。発注一覧を手動で開いてください。", false, 5000);
+      }
+    }
+    return saved;
+  } catch (err) {
+    console.error("saveCurrentResultToDb failed", err);
+    if (btn) {
+      btn.classList.remove("saved");
+      btn.textContent = "DBに保存";
+    }
+    if (!silent) {
+      showToast("保存に失敗しました: " + (err && err.message ? err.message : err), true, 7000);
+    }
+    return null;
+  } finally {
+    _enableSaveDbButton();
+  }
+}
+
+// Event delegation — survives DOM refreshes / cached partial loads.
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target && ev.target.closest && ev.target.closest("#saveDbBtn");
+  if (!btn) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (btn.getAttribute("aria-disabled") === "true" && !(currentJobId && currentResult)) {
+    showToast("保存するOCR結果がありません。先に OCR を実行してください。", true);
+    return;
+  }
+  await saveCurrentResultToDb({ navigate: true, silent: false });
+});
+const _saveDbBtnEl = document.getElementById("saveDbBtn");
+if (_saveDbBtnEl) {
+  _saveDbBtnEl.type = "button";
+  _saveDbBtnEl.disabled = false;
+  _enableSaveDbButton();
 }
 
 document.getElementById("copyBtn").addEventListener("click", () => {

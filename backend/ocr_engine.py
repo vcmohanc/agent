@@ -1105,13 +1105,25 @@ def _excel_process(file_path: str, client_data: Optional[dict] = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 常総生協 (Joso Seikyo) 7-column extraction from PaddleOCR lines
+# 常総生協 (Joso Seikyo) extraction from PaddleOCR lines
+# Letterhead 発注日 / 納期 are stamped onto every product row (never drop).
 # ---------------------------------------------------------------------------
 
 _JOSO_COL_KEYWORDS = ["ocr", "商品名", "規格", "納品数", "単価", "入数", "発注数"]
-_JOSO_TARGET_HEADERS = ["OCR No.", "商品名", "規格", "納品数", "単価", "入数", "発注数"]
+_JOSO_TARGET_HEADERS = [
+    "発注日",
+    "納期",
+    "OCR No.",
+    "商品名",
+    "規格",
+    "納品数",
+    "単価",
+    "入数",
+    "発注数",
+]
+_JOSO_PRODUCT_HEADERS = ["OCR No.", "商品名", "規格", "納品数", "単価", "入数", "発注数"]
 
-# (keyword, semantic column index) — used to identify which header cell is which column
+# (keyword, semantic column index) — paddle table header only (no letterhead dates)
 _JOSO_KW_COL = [
     ("ocr",   0),
     ("ocrno", 0),
@@ -1122,6 +1134,12 @@ _JOSO_KW_COL = [
     ("入数",   5),
     ("発注数",  6),
 ]
+_JOSO_DATE_TOKEN_RE = re.compile(
+    r"(\d{4}\s*[年/\.\-]\s*\d{1,2}\s*[月/\.\-]\s*\d{1,2}\s*日?"
+    r"(?:\s*[\(（]\s*[月火水木金土日]\s*[\)）])?"
+    r"|\d{4}\s*/\s*\d{1,2}\s*/\s*\d{1,2}"
+    r"|\d{8})"
+)
 
 # Fax OCR often splits 商品名 / 規格 into single glyphs.
 _JOSO_HEADER_FRAGMENTS = {
@@ -1165,7 +1183,30 @@ def _is_joso_text(text: str) -> bool:
     return hits >= 4
 
 
-_FUSUI_HEADERS = ["商品コード", "商品名", "規格数量", "C/S入数", "数量", "単価", "金額"]
+# 発注日 is a letterhead field stamped onto every product row (never drop the column).
+_FUSUI_HEADERS = [
+    "発注日",
+    "商品コード",
+    "商品名",
+    "規格数量",
+    "C/S入数",
+    "数量",
+    "単価",
+    "金額",
+]
+_FUSUI_DATE_TOKEN_RE = re.compile(
+    r"(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日"
+    r"(?:\s*[\(（]\s*[月火水木金土日]\s*[\)）])?"
+    r"|\d{1,2}\s*[/／月]\s*\d{1,2}\s*日?)"
+)
+# OCR often garbles 発注日 → 尭注日 / 禿注目 / 死注日 / 発韋日.
+_FUSUI_ORDER_LABEL_RE = re.compile(r"(?:発|尭|韋|死|禿|飛)?注[日目]|発注")
+_FUSUI_ORDER_DATE_RE = re.compile(
+    r"(?:発|尭|韋|死|禿|飛)?注[日目]\s*[:：]?\s*"
+    r"(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}\s*[/／月]\s*\d{1,2}\s*日?)",
+    re.DOTALL,
+)
+_FUSUI_DELIVERY_LABEL_RE = re.compile(r"(?:納|神)品指定日(?:時)?|納品日|納品場所|納品期所")
 
 
 def _is_fusui_client(client_data: Optional[dict]) -> bool:
@@ -1197,15 +1238,116 @@ def _fusui_is_spec(text: str) -> bool:
     return bool(re.match(r"\d", compact))
 
 
-def _extract_fusui_rows(lines: list, image_path: str = "") -> Optional[dict]:
-    """風水プロジェクト発注書: one product line across seven printed columns.
+def _fusui_normalize_date(text: str) -> str:
+    """Prefer full YYYY年M月D日 tokens over short M月D fragments."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    full = re.search(r"(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)", raw)
+    if full:
+        return re.sub(r"\s+", "", full.group(1))
+    m = _FUSUI_DATE_TOKEN_RE.search(raw)
+    if not m:
+        return ""
+    return re.sub(r"\s+", "", m.group(1))
 
-    The fax header is not a table header. A row is an order line when it has
-    a product code on the left and 数量 / 単価 / 金額 on the right.
+
+def _fusui_is_delivery_line(text: str) -> bool:
+    """True when a line is about 納品指定日 / 納品場所 — never use as 発注日."""
+    return bool(_FUSUI_DELIVERY_LABEL_RE.search(unicodedata.normalize("NFKC", str(text or ""))))
+
+
+def _fusui_order_date(text: str) -> str:
+    """Parse 発注日 from letterhead. Never confuse with 納品指定日. Never skip when present.
+
+    Handles common OCR misreads: 禿注目 / 尭注日 / 死注日 (label and date may be
+    on consecutive lines in CSV / fused text).
+    """
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    m = _FUSUI_ORDER_DATE_RE.search(raw)
+    if m:
+        # Reject if the match sits on a delivery line.
+        start = max(0, m.start() - 12)
+        ctx = raw[start:m.end() + 8]
+        if not _fusui_is_delivery_line(ctx):
+            return re.sub(r"\s+", "", m.group(1))
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw) if ln.strip()]
+    for i, ln in enumerate(lines):
+        if _fusui_is_delivery_line(ln):
+            continue
+        if not _FUSUI_ORDER_LABEL_RE.search(ln):
+            continue
+        # Skip bare 「注日」 noise that is actually delivery OCR garbage.
+        if "納" in ln or "神品" in ln:
+            continue
+        direct = _fusui_normalize_date(ln)
+        if direct:
+            return direct
+        for j in range(i + 1, min(i + 5, len(lines))):
+            if _fusui_is_delivery_line(lines[j]):
+                # Keep scanning — delivery label may sit between order label and date.
+                continue
+            # Skip other non-date meta lines quickly.
+            if _FUSUI_ORDER_LABEL_RE.search(lines[j]) and not _fusui_normalize_date(lines[j]):
+                continue
+            nxt = _fusui_normalize_date(lines[j])
+            if nxt:
+                return nxt
+    return ""
+
+
+def _fusui_date_near_label(items: list, label_re: re.Pattern) -> str:
+    """Spatial fallback: date token nearest to the 発注日 label (not 納品)."""
+    labels = [
+        it for it in items
+        if label_re.search(_fusui_compact(it["text"]))
+        and not _fusui_is_delivery_line(it["text"])
+    ]
+    if not labels:
+        return ""
+    label = min(labels, key=lambda it: it["y"])
+    best = ""
+    best_score = 1e18
+    for it in items:
+        if it is label:
+            continue
+        if _fusui_is_delivery_line(it["text"]):
+            continue
+        date = _fusui_normalize_date(it["text"])
+        if not date:
+            continue
+        dy = abs(it["y"] - label["y"])
+        dx = abs(it["xc"] - label["xc"])
+        if dy > 90 and dx > 260:
+            continue
+        score = dy * 2.5 + dx * 0.04
+        if score < best_score:
+            best_score = score
+            best = date
+    return best
+
+
+def _fusui_resolve_order_date(fused_text: str, items: list) -> str:
+    """Resolve 発注日 from fused text then spatial OCR items. Never returns delivery date."""
+    joined = fused_text or ""
+    if not joined:
+        joined = "\n".join(it["text"] for it in items[:80])
+    order = _fusui_order_date(joined)
+    if not order:
+        order = _fusui_date_near_label(items, _FUSUI_ORDER_LABEL_RE)
+    return order
+
+
+def _extract_fusui_rows(lines: list, image_path: str = "", fused_text: str = "") -> Optional[dict]:
+    """風水プロジェクト発注書: 発注日 + product line columns.
+
+    発注日 comes from the fax header and is stamped on every row.
+    The 発注日 column is always kept even when the date token is missing.
+    A row is an order line when it has a product code on the left and
+    数量 / 単価 / 金額 on the right.
     """
     items = _hai_items(lines)
     if len(items) < 4:
         return None
+    order_date = _fusui_resolve_order_date(fused_text, items)
     heights = sorted(it["h"] for it in items)
     tol = max(8.0, heights[len(heights) // 2] * 0.85)
     items.sort(key=lambda it: (it["y"], it["xc"]))
@@ -1221,7 +1363,7 @@ def _extract_fusui_rows(lines: list, image_path: str = "") -> Optional[dict]:
         rows.append(cur)
 
     page = _wald_load_gray(image_path) if image_path else None
-    sheet_rows = [_FUSUI_HEADERS]
+    sheet_rows = [list(_FUSUI_HEADERS)]
     for row in rows:
         code_item = next((it for it in row if _fusui_code(it["text"])), None)
         if not code_item:
@@ -1296,6 +1438,7 @@ def _extract_fusui_rows(lines: list, image_path: str = "") -> Optional[dict]:
         name = re.sub(r"(?<=[ぁ-んァ-ン一-龯])\s+(?=[ぁ-んァ-ン一-龯0-9])", "", name)
         name = re.sub(r"(?<=[0-9P])\s+(?=[ぁ-んァ-ン一-龯])", "", name)
         sheet_rows.append([
+            order_date,
             _fusui_code(code_item["text"]),
             name,
             spec,
@@ -1307,7 +1450,16 @@ def _extract_fusui_rows(lines: list, image_path: str = "") -> Optional[dict]:
 
     if len(sheet_rows) <= 1:
         return None
-    logger.info("風水プロジェクト OCR: extracted %d rows", len(sheet_rows) - 1)
+    # Final guarantee: never leave 発注日 blank when letterhead date was found.
+    if order_date:
+        for row in sheet_rows[1:]:
+            if not row[0]:
+                row[0] = order_date
+    logger.info(
+        "風水プロジェクト OCR: extracted %d rows (発注日=%s)",
+        len(sheet_rows) - 1,
+        order_date or "(missing)",
+    )
     return {
         "name": "風水プロジェクト OCR",
         "rows": sheet_rows,
@@ -1320,7 +1472,13 @@ def _attach_fusui_sheet(output: dict, client_data: Optional[dict]) -> None:
     if not _is_fusui_client(client_data):
         return
     lines = (output.get("paddle") or {}).get("lines") or []
-    sheet = _extract_fusui_rows(lines, str(output.get("_wald_image") or ""))
+    fused = (
+        output.get("fused_text")
+        or output.get("text")
+        or (output.get("paddle") or {}).get("full_text")
+        or ""
+    )
+    sheet = _extract_fusui_rows(lines, str(output.get("_wald_image") or ""), fused_text=str(fused))
     if not sheet:
         return
     output.setdefault("custom_sheets", []).insert(0, sheet)
@@ -2795,6 +2953,249 @@ def _attach_santoku_sheet(output: dict, client_data: Optional[dict]) -> None:
             cs["headerIdx"] = 0
             cs["clientHeaders"] = list(headers)
 
+# ---------------------------------------------------------------------------
+# 千葉自動発注書 — 品目 | 単位 | MM/DD (曜)… | 総計
+# Distinct from 千葉_群馬週間発注書 (産地|品目|規格|dates).
+# ---------------------------------------------------------------------------
+
+_CA_FIXED = ["品目", "単位"]
+_CA_UNIT_RE = re.compile(r"^(?:ＣＳ|CS|ＰＣ|PC|pc|箱|本|ｋｇ|kg|ＫＧ|Ｐ|P)$", re.I)
+_CA_QTY_BLANK = re.compile(r"^(?:休止|ー|−|—|-|−)$")
+
+
+def _is_chiba_auto_client(client_data: Optional[dict]) -> bool:
+    return _client_profile(client_data) == "chiba_auto"
+
+
+def _should_extract_chiba_auto(client_data: Optional[dict], text: str) -> bool:
+    if _client_code(client_data):
+        return _is_chiba_auto_client(client_data)
+    blob = text or ""
+    return "千葉自動発注書" in blob or ("千葉成田センター" in blob and "品目" in blob)
+
+
+def _ca_clean_cell(cell) -> str:
+    s = str(cell if cell is not None else "").replace("\u3000", " ")
+    s = s.replace("\n", " ").strip()
+    s = re.sub(r"\s+", " ", s)
+    return s
+
+
+def _ca_date_header(cell) -> str:
+    """Normalize '11/2\\n月' / '11/2 月' → '11/2 (月)'."""
+    text = str(cell if cell is not None else "")
+    m = re.search(r"(\d{1,2})\s*[/／]\s*(\d{1,2})", text)
+    if not m:
+        m2 = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日?", text)
+        if not m2:
+            return ""
+        month, day = int(m2.group(1)), int(m2.group(2))
+    else:
+        month, day = int(m.group(1)), int(m.group(2))
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return ""
+    dow_m = re.search(r"[月火水木金土日]", text)
+    label = f"{month}/{day}"
+    if dow_m:
+        label = f"{label} ({dow_m.group(0)})"
+    return label
+
+
+def _ca_qty_cell(cell) -> str:
+    s = _ca_clean_cell(cell)
+    if not s or _CA_QTY_BLANK.match(s):
+        return ""
+    if s in ("0", "０"):
+        return "0"
+    # Digits only — never keep 単位 text (ＰＣ/ＣＳ) that landed in a date cell.
+    if _CA_UNIT_RE.match(s) or re.fullmatch(r"[ＰＰCＳSｃs/\s]+", s, re.I):
+        return ""
+    m = re.fullmatch(r"(\d+)", s)
+    return m.group(1) if m else ""
+
+
+def _extract_chiba_auto_from_grid(grid: list) -> Optional[list]:
+    """Normalize a native/Docling grid to 品目|単位|dates…|総計."""
+    if not grid or len(grid) < 2:
+        return None
+    rows = [[_ca_clean_cell(c) for c in (r or [])] for r in grid]
+    rows = [r for r in rows if any(str(c).strip() for c in r)]
+    if len(rows) < 2:
+        return None
+
+    # Find header row: has 品目 + at least 2 date-like cells.
+    hdr_idx = -1
+    for i, r in enumerate(rows[:6]):
+        joined = "".join(r)
+        date_hits = sum(1 for c in r if _ca_date_header(c))
+        if ("品目" in joined or "単位" in joined) and date_hits >= 2:
+            hdr_idx = i
+            break
+        if date_hits >= 3 and i == 0:
+            hdr_idx = i
+            break
+    if hdr_idx < 0:
+        return None
+
+    hdr = rows[hdr_idx]
+    body = rows[hdr_idx + 1 :]
+
+    name_idx = next((i for i, h in enumerate(hdr) if "品目" in h or h in ("商品名", "品名")), 0)
+    unit_idx = next((i for i, h in enumerate(hdr) if "単位" in h), -1)
+    date_idx: list = []
+    total_idx = -1
+    for i, h in enumerate(hdr):
+        if i in (name_idx, unit_idx):
+            continue
+        if _ca_date_header(h):
+            date_idx.append(i)
+        elif re.match(r"^(?:総計|合計|計)$", h) or (not h and i == len(hdr) - 1):
+            total_idx = i
+    if not date_idx:
+        return None
+    if unit_idx < 0:
+        # Infer unit col: first non-empty non-date after name that looks like 単位 header or body units.
+        for i, h in enumerate(hdr):
+            if i == name_idx or i in date_idx or i == total_idx:
+                continue
+            if "単位" in h or not h:
+                # empty col between 品目 and dates often precedes 単位 in this form
+                for j in range(i, min(i + 3, len(hdr))):
+                    if j != name_idx and j not in date_idx and "単位" in str(hdr[j]):
+                        unit_idx = j
+                        break
+                if unit_idx < 0 and i + 1 < len(hdr) and i + 1 not in date_idx:
+                    unit_idx = i + 1 if "単位" in str(hdr[i + 1]) else i
+                break
+    if unit_idx < 0:
+        unit_idx = 1 if name_idx == 0 else name_idx + 1
+
+    week = [_ca_date_header(hdr[i]) for i in date_idx]
+    out_header = list(_CA_FIXED) + week + ["総計"]
+    out_body: list = []
+    for r in body:
+        name = str(r[name_idx] if name_idx < len(r) else "").strip()
+        if not name:
+            continue
+        # Skip leftover header / weekday-only rows.
+        if _ca_date_header(name) or name in ("品目", "単位", "曜日", "納品日"):
+            continue
+        unit = str(r[unit_idx] if 0 <= unit_idx < len(r) else "").strip()
+        # If unit col landed on empty spacer, peek neighbors for CS/PC.
+        if not unit or _ca_date_header(unit):
+            for j in range(max(0, name_idx + 1), min(len(r), name_idx + 4)):
+                cand = str(r[j] if j < len(r) else "").strip()
+                if _CA_UNIT_RE.match(cand):
+                    unit = cand
+                    break
+        # 「休止」 in any date column → skip the whole product row.
+        if any("休止" in _ca_clean_cell(r[i] if i < len(r) else "") for i in date_idx):
+            continue
+        qtys = [_ca_qty_cell(r[i] if i < len(r) else "") for i in date_idx]
+        # All date columns empty (no numeric qty) → skip whole row.
+        if not any(str(q).isdigit() for q in qtys):
+            continue
+        total = ""
+        if 0 <= total_idx < len(r):
+            total = _ca_qty_cell(r[total_idx])
+        if not total:
+            try:
+                total = str(sum(int(q) for q in qtys if str(q).isdigit()))
+            except Exception:
+                total = ""
+        out_body.append([name, unit] + qtys + [total])
+
+    if not out_body:
+        return None
+    return [out_header] + out_body
+
+
+def _attach_chiba_auto_sheet(output: dict, client_data: Optional[dict]) -> None:
+    text = (output.get("fused_text") or "") + (output.get("paddle") or {}).get("full_text", "")
+    text += " " + str((output.get("deepseek") or {}).get("markdown") or "")
+    if not _should_extract_chiba_auto(client_data, text):
+        return
+
+    rows = None
+    pdf_path = str(output.get("_hai_pdf") or "")
+
+    if pdf_path:
+        try:
+            import fitz  # pymupdf
+            doc = fitz.open(pdf_path)
+            for page in doc:
+                try:
+                    found = page.find_tables()
+                    tables = found.tables if hasattr(found, "tables") else list(found or [])
+                except Exception:
+                    tables = []
+                for tab in tables:
+                    try:
+                        grid = tab.extract()
+                    except Exception:
+                        grid = None
+                    if grid and len(grid) >= 2:
+                        rows = _extract_chiba_auto_from_grid(grid)
+                        if rows:
+                            break
+                if rows:
+                    break
+            doc.close()
+        except Exception as exc:
+            logger.debug("chiba_auto PDF table extract skipped: %s", exc)
+
+    if not rows:
+        grid = _san_grid_from_tables(output)
+        if grid:
+            rows = _extract_chiba_auto_from_grid(grid)
+
+    if not rows:
+        return
+
+    sheet = {
+        "name": "千葉自動発注書 OCR",
+        "rows": rows,
+        "headerIdx": 0,
+        "hasHeader": True,
+        "clientHeaders": list(rows[0]),
+    }
+    output.setdefault("custom_sheets", []).insert(0, sheet)
+    headers = rows[0]
+    output["chiba_auto_extracted_rows"] = [
+        {headers[i]: (row[i] if i < len(row) else "") for i in range(len(headers))}
+        for row in rows[1:]
+    ]
+    table_rows = [list(r) for r in rows]
+    for tbl in output.get("tables") or []:
+        if not isinstance(tbl, dict):
+            continue
+        keys = headers
+        tbl["data"] = [
+            {keys[i]: (row[i] if i < len(row) else "") for i in range(len(keys))}
+            for row in table_rows[1:]
+        ]
+        tbl["client_extracted_rows"] = output["chiba_auto_extracted_rows"]
+        tbl["client_headers"] = list(keys)
+        tbl["client_header_found_at"] = 0
+        tbl["caption"] = tbl.get("caption") or "Table 1"
+        try:
+            tbl["markdown"] = _table_data_to_markdown(tbl["data"])
+        except Exception:
+            pass
+    for cs in output.get("custom_sheets") or []:
+        if not isinstance(cs, dict):
+            continue
+        name = str(cs.get("name") or "")
+        if name in ("千葉自動発注書 OCR",):
+            continue
+        if re.match(r"^(Table\s*\d+|Sheet1)$", name, re.IGNORECASE) or name.startswith("Table"):
+            cs["rows"] = table_rows
+            cs["hasHeader"] = True
+            cs["headerIdx"] = 0
+            cs["clientHeaders"] = list(headers)
+    logger.info("千葉自動発注書 OCR: extracted %d data rows", len(rows) - 1)
+
+
 def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) -> None:
     """
     Route custom OCR extractors by exact client code.
@@ -2825,6 +3226,9 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     if profile == "santoku":
         _attach_santoku_sheet(output, client_data)
         return
+    if profile == "chiba_auto":
+        _attach_chiba_auto_sheet(output, client_data)
+        return
     if profile == "nanohana":
         _attach_nanohana_sheet(output, client_data)
         return
@@ -2836,6 +3240,9 @@ def _attach_client_specific_sheets(output: dict, client_data: Optional[dict]) ->
     if _is_joso_text(text):
         if _attach_joso_sheet(output):
             return
+    if _should_extract_chiba_auto(None, text):
+        _attach_chiba_auto_sheet(output, None)
+        return
     if _should_extract_wald(None, text):
         _attach_wald_delica_sheet(output, None)
         return
@@ -3038,18 +3445,133 @@ def _joso_parse_data_row(row: list) -> Optional[list]:
     return [ocr_no, name, spec, nouhin, tanka, irisu, hacchu]
 
 
+def _joso_normalize_date(text: str) -> str:
+    """Normalize 発注日 / 納期 tokens to a compact display form."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    m = _JOSO_DATE_TOKEN_RE.search(raw)
+    if not m:
+        return ""
+    token = re.sub(r"\s+", "", m.group(1))
+    # 20261113 → 2026/11/13
+    if re.fullmatch(r"\d{8}", token):
+        return f"{token[:4]}/{token[4:6]}/{token[6:8]}"
+    token = token.replace("年", "/").replace("月", "/").replace("日", "")
+    token = re.sub(r"[.\-]", "/", token)
+    token = re.sub(r"/+", "/", token).strip("/")
+    # Keep weekday paren if present in original.
+    wd = re.search(r"[\(（]\s*([月火水木金土日])\s*[\)）]", raw)
+    if wd and "(" not in token and "（" not in token:
+        token = f"{token}({wd.group(1)})"
+    return token
+
+
+def _joso_order_date(text: str) -> str:
+    """Parse 発注日 from letterhead / CSV fused text. Never confuse with 納期."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    m = re.search(
+        r"発注日\s*[:：]?\s*" + _JOSO_DATE_TOKEN_RE.pattern,
+        raw,
+    )
+    if m:
+        return _joso_normalize_date(m.group(0))
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw) if ln.strip()]
+    for i, ln in enumerate(lines):
+        if "発注日" not in ln:
+            continue
+        direct = _joso_normalize_date(ln)
+        if direct:
+            return direct
+        for j in range(i + 1, min(i + 4, len(lines))):
+            if "納期" in lines[j] or "納品" in lines[j]:
+                continue
+            nxt = _joso_normalize_date(lines[j])
+            if nxt:
+                return nxt
+    return ""
+
+
+def _joso_delivery_date(text: str, skip: str = "") -> str:
+    """Parse 納期 / delivery date from letterhead / CSV fused text."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    skip_n = re.sub(r"[\s/]", "", skip or "")
+    m = re.search(
+        r"(?:納期|納品日|納品)\s*[:：]?\s*" + _JOSO_DATE_TOKEN_RE.pattern,
+        raw,
+    )
+    if m:
+        val = _joso_normalize_date(m.group(0))
+        if val and re.sub(r"[\s/]", "", val) != skip_n:
+            return val
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw) if ln.strip()]
+    for i, ln in enumerate(lines):
+        if not re.search(r"納期|納品日|納品", ln):
+            continue
+        if "発注日" in ln:
+            continue
+        direct = _joso_normalize_date(ln)
+        if direct and re.sub(r"[\s/]", "", direct) != skip_n:
+            return direct
+        for j in range(i + 1, min(i + 5, len(lines))):
+            if "発注日" in lines[j]:
+                continue
+            nxt = _joso_normalize_date(lines[j])
+            if nxt and re.sub(r"[\s/]", "", nxt) != skip_n:
+                return nxt
+    # Fallback: weekday-marked date that isn't the order date (e.g. 2026/11/13 (金)).
+    for ln in lines:
+        if "発注" in ln:
+            continue
+        if not re.search(r"[\(（]\s*[月火水木金土日]\s*[\)）]", ln):
+            continue
+        nxt = _joso_normalize_date(ln)
+        if nxt and re.sub(r"[\s/]", "", nxt) != skip_n:
+            return nxt
+    return ""
+
+
+def _joso_letterhead_dates(fused_text: str) -> tuple:
+    order = _joso_order_date(fused_text)
+    delivery = _joso_delivery_date(fused_text, skip=order)
+    return order, delivery
+
+
+def _joso_ensure_ocr_no(parsed: list) -> list:
+    """Never leave OCR No. empty when a leading digit token exists."""
+    if not parsed:
+        return parsed
+    ocr_no = str(parsed[0] or "").strip()
+    if ocr_no and _JOSO_PURE_NUM.match(ocr_no):
+        return parsed
+    name = str(parsed[1] or "").strip()
+    maybe, fused = _joso_split_fused_ocr_name(name)
+    if fused and _JOSO_PURE_NUM.match(maybe):
+        parsed = list(parsed)
+        parsed[0] = maybe
+        parsed[1] = fused
+    return parsed
+
+
 def _extract_joso_columns(output: dict) -> Optional[dict]:
-    """Extract the 7 target columns from a 常総生協 order image via PaddleOCR lines.
+    """Extract 常総生協 columns from PaddleOCR lines + letterhead dates.
 
     Handles fax OCR quirks:
       - header glyphs split as 商/品/名 and 規/格
       - OCR No. fused with product name (78レタス)
       - missing 入数 column (defaults to 1 when 3 numeric values remain)
+      - 発注日 / 納期 from letterhead / fused CSV text (never drop those columns)
     Docling tables for this form are unreliable; Paddle line layout is the source of truth.
     """
     lines = output.get("paddle", {}).get("lines", [])
     if not lines:
         return None
+
+    fused = (
+        output.get("fused_text")
+        or output.get("text")
+        or (output.get("paddle") or {}).get("full_text")
+        or ""
+    )
+    order_date, nouki = _joso_letterhead_dates(str(fused))
 
     rows = _group_paddle_lines_by_row(lines, y_tolerance=18)
     if not rows:
@@ -3074,7 +3596,7 @@ def _extract_joso_columns(output: dict) -> Optional[dict]:
     if len(col_x) < 4:
         return None
 
-    sheet_rows = [_JOSO_TARGET_HEADERS]
+    sheet_rows = [list(_JOSO_TARGET_HEADERS)]
     for row in rows[header_idx + 1:]:
         parsed = _joso_parse_data_row(row)
         if not parsed:
@@ -3092,10 +3614,10 @@ def _extract_joso_columns(output: dict) -> Optional[dict]:
                 t = item["text"].strip()
                 cells[ci] = (cells[ci] + " " + t).strip() if cells[ci] else t
             if cells[0]:
-                ocr_no, fused = _joso_split_fused_ocr_name(cells[0])
+                ocr_no, fused_name = _joso_split_fused_ocr_name(cells[0])
                 cells[0] = ocr_no
-                if fused:
-                    cells[1] = (fused + " " + cells[1]).strip()
+                if fused_name:
+                    cells[1] = (fused_name + " " + cells[1]).strip()
             if cells[0] and _JOSO_PURE_NUM.match(cells[0].replace(" ", "")):
                 parsed = [
                     cells[0].replace(" ", ""),
@@ -3106,12 +3628,27 @@ def _extract_joso_columns(output: dict) -> Optional[dict]:
                     cells[5] or parsed[5] or "1",
                     cells[6] or parsed[6],
                 ]
-        sheet_rows.append(parsed)
+        parsed = _joso_ensure_ocr_no(parsed)
+        if not parsed[0]:
+            # Still no OCR No. — keep the row but never drop the column.
+            pass
+        sheet_rows.append([order_date, nouki] + list(parsed))
 
     if len(sheet_rows) <= 1:
         return None
+    if order_date or nouki:
+        for row in sheet_rows[1:]:
+            if order_date and not row[0]:
+                row[0] = order_date
+            if nouki and not row[1]:
+                row[1] = nouki
 
-    logger.info("常総生協 OCR: extracted %d data rows with %d columns", len(sheet_rows) - 1, 7)
+    logger.info(
+        "常総生協 OCR: extracted %d data rows (発注日=%s 納期=%s)",
+        len(sheet_rows) - 1,
+        order_date or "(missing)",
+        nouki or "(missing)",
+    )
     return {
         "name":      "常総生協 OCR",
         "rows":      sheet_rows,

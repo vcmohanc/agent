@@ -29,7 +29,7 @@ except ImportError:
     pass
 
 from pydantic import BaseModel, Field
-from fastapi import FastAPI, File, Form, UploadFile, HTTPException, BackgroundTasks, Query, Depends, Path as FPath
+from fastapi import FastAPI, File, Form, UploadFile, HTTPException, BackgroundTasks, Query, Depends, Path as FPath, Body
 from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from fastapi import Request
@@ -699,10 +699,16 @@ class BulkDeleteRequest(BaseModel):
 async def save_ocr_job(
     request: Request,
     job_id: str = FPath(..., pattern=JOB_ID_REGEX, max_length=64),
-    payload: Optional[SaveJobRequest] = None,
+    payload: Optional[SaveJobRequest] = Body(default=None),
 ):
     """Persist an extracted OCR result to MySQL when Save is clicked, using explicit or auto-detected client."""
     _check_rate_limit(request, "db_write", max_requests=60, window_s=60)
+    if not db.is_connected():
+        # One reconnect attempt — common after MariaDB restart.
+        try:
+            db.init_db()
+        except Exception:
+            pass
     if not db.is_connected():
         raise HTTPException(status_code=503, detail="Database not connected")
 
@@ -725,6 +731,14 @@ async def save_ocr_job(
 
     if not result:
         raise HTTPException(status_code=400, detail="No extracted OCR result available to save")
+    if isinstance(result, dict):
+        # Drop ephemeral filesystem hints — not needed in DB and can break JSON dumps.
+        result = dict(result)
+        result.pop("_hai_pdf", None)
+        result.pop("source_path", None)
+        result.pop("_wald_image", None)
+        if not result.get("job_id"):
+            result["job_id"] = job_id
 
     try:
         saved_info = db.save_extracted_job(

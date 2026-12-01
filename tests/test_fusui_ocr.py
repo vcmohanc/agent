@@ -1,4 +1,4 @@
-"""風水プロジェクト order fax: product code, name, spec, qty, price, amount."""
+"""風水プロジェクト order fax: dates + product code, name, spec, qty, price, amount."""
 import sys
 from pathlib import Path
 
@@ -18,6 +18,9 @@ def _box(text, x, y, w=70, h=16):
 
 def test_fusui_row_uses_printed_columns():
     lines = [
+        _box("尭注日：2026年10月29日", 900, 120, 260),
+        _box("神品指定日時", 80, 360, 140),
+        _box("2026年11月1日(日)", 80, 390, 180),
         _box("商品ニート", 113, 420, 110),
         _box("Ｅ/八入雌", 974, 416, 70),
         _box("1029510171", 96, 465, 130),
@@ -30,12 +33,24 @@ def test_fusui_row_uses_printed_columns():
         _box("12765", 84, 240, 70),
         _box("TEL:03-6808-0900", 81, 335, 200),
     ]
-    sheet = eng._extract_fusui_rows(lines)
+    fused = "尭注日：2026年10月29日\n神品指定日時\n2026年11月1日(日)\n"
+    sheet = eng._extract_fusui_rows(lines, fused_text=fused)
     assert sheet is not None
     headers = sheet["rows"][0]
-    assert headers == ["商品コード", "商品名", "規格数量", "C/S入数", "数量", "単価", "金額"]
+    assert headers == [
+        "発注日",
+        "商品コード",
+        "商品名",
+        "規格数量",
+        "C/S入数",
+        "数量",
+        "単価",
+        "金額",
+    ]
+    assert "納品指定日" not in headers
     assert len(sheet["rows"]) == 2
     row = dict(zip(headers, sheet["rows"][1]))
+    assert row["発注日"] == "2026年10月29日"
     assert row["商品コード"] == "1029510171"
     assert "青じ" in row["商品名"] or "竹機" in row["商品名"]
     assert "広島" in row["商品名"]
@@ -85,8 +100,54 @@ def test_fusui_not_applied_to_other_clients():
     print("test_fusui_not_applied_to_other_clients: PASSED")
 
 
+def test_fusui_order_date_never_skipped_for_delivery():
+    """発注日 must win over nearby 納品指定日 letterhead dates."""
+    fused = (
+        "尭注日：2026年10月29日\n"
+        "神品指定日時\n"
+        "純品場所\n"
+        "引取にて\n"
+        "2026年11月1日(日)\n"
+    )
+    assert eng._fusui_order_date(fused) == "2026年10月29日"
+    lines = [
+        _box("尭注日：2026年10月29日", 900, 120, 260),
+        _box("神品指定日時", 80, 360, 140),
+        _box("2026年11月1日(日)", 80, 390, 180),
+        _box("1029510171", 96, 465, 130),
+        _box("有機青じモ", 263, 462, 120),
+        _box("10Ｐ", 386, 464, 50),
+        _box("100", 1139, 458, 46),
+        _box("25", 1284, 459, 36),
+        _box("12,500", 1387, 458, 80),
+    ]
+    sheet = eng._extract_fusui_rows(lines, fused_text=fused)
+    row = dict(zip(sheet["rows"][0], sheet["rows"][1]))
+    assert row["発注日"] == "2026年10月29日"
+    assert "納品指定日" not in sheet["rows"][0]
+    print("test_fusui_order_date_never_skipped_for_delivery: PASSED")
+
+
+def test_fusui_hage_chumoku_label_from_csv_lines():
+    """OCR '禿注目' + next-line date must fill 発注日 (never left empty)."""
+    fused = (
+        "禿注目\n"
+        "2026年11月7日\n"
+        "発往者\n"
+        "納品指定日時\n"
+        "納品期所\n"
+        "2026年11月10日(火)\n"
+    )
+    assert eng._fusui_order_date(fused) == "2026年11月7日"
+    fused2 = "死注日：2026年11月9日\n納品指定日時\n2026年11月12日(木)\n"
+    assert eng._fusui_order_date(fused2) == "2026年11月9日"
+    print("test_fusui_hage_chumoku_label_from_csv_lines: PASSED")
+
+
 if __name__ == "__main__":
     test_fusui_row_uses_printed_columns()
     test_fusui_price_beside_amount_is_not_quantity()
     test_fusui_not_applied_to_other_clients()
+    test_fusui_order_date_never_skipped_for_delivery()
+    test_fusui_hage_chumoku_label_from_csv_lines()
     print("ALL FUSUI TESTS PASSED")

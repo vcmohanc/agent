@@ -8,7 +8,7 @@
   <!-- Non-blocking font load: use media trick so it never stalls page load -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"></noscript>
-  <link rel="stylesheet" href="/static/style.css?v=41" />
+  <link rel="stylesheet" href="/static/style.css?v=42" />
 </head>
 <body>
 
@@ -164,7 +164,7 @@
               <div class="results-meta" id="resultsMeta"></div>
               <div class="results-actions">
                 <button class="btn-sm" id="openResultXlsBtn" title="取引先見出しフォーマットでスプレッドシート表示・編集">📊 Excel表示・編集</button>
-                <button class="btn-sm btn-save" id="saveDbBtn" disabled title="編集内容を含めてDBに保存し、発注一覧を開きます">DBに保存</button>
+                <button class="btn-sm btn-save is-disabled" id="saveDbBtn" type="button" aria-disabled="true" title="編集内容を含めてDBに保存し、発注一覧を開きます">DBに保存</button>
                 <button class="btn-sm" id="copyBtn">Copy text</button>
                 <div class="dl-dropdown" id="dlDropdown">
                   <button class="btn-sm dl-toggle" id="dlToggle" disabled>Download ▾</button>
@@ -194,17 +194,17 @@
 
             <div class="tab-bar" role="tablist">
               <button class="tab hidden"  data-tab="client-ocr" role="tab" aria-selected="false">📋 取引先 OCR</button>
-              <button class="tab active"  data-tab="fused"    role="tab" aria-selected="true">Fused Output</button>
+              <button class="tab"         data-tab="fused"    role="tab" aria-selected="false">Fused Output</button>
               <button class="tab"         data-tab="paddle"   role="tab" aria-selected="false">PaddleOCR</button>
               <button class="tab"         data-tab="docling"  role="tab" aria-selected="false">Docling</button>
               <button class="tab"         data-tab="deepseek" role="tab" aria-selected="false">DeepSeek-OCR</button>
-              <button class="tab"         data-tab="tables"   role="tab" aria-selected="false">Tables</button>
+              <button class="tab active"  data-tab="tables"   role="tab" aria-selected="true">Tables</button>
               <button class="tab"         data-tab="csv"      role="tab" aria-selected="false">CSV</button>
               <button class="tab"         data-tab="raw"      role="tab" aria-selected="false">Raw JSON</button>
             </div>
 
             <div class="tab-panel hidden" id="tab-client-ocr"></div>
-            <div class="tab-panel" id="tab-fused"><pre class="text-out" id="fusedText"></pre></div>
+            <div class="tab-panel hidden" id="tab-fused"><pre class="text-out" id="fusedText"></pre></div>
             <div class="tab-panel hidden" id="tab-paddle">
               <div id="paddleToolbar" class="paddle-toolbar hidden">
                 <label class="paddle-filter-label">
@@ -216,7 +216,7 @@
             </div>
             <div class="tab-panel hidden" id="tab-docling"><pre class="text-out" id="doclingText"></pre></div>
             <div class="tab-panel hidden" id="tab-deepseek"><pre class="text-out" id="deepseekText"></pre></div>
-            <div class="tab-panel hidden" id="tab-tables"><div id="tablesOutput"></div></div>
+            <div class="tab-panel" id="tab-tables"><div id="tablesOutput"></div></div>
             <div class="tab-panel hidden" id="tab-csv"><pre class="text-out" id="csvOutput"></pre></div>
             <div class="tab-panel hidden" id="tab-raw"><pre class="text-out json-out" id="rawJson"></pre></div>
           </div>
@@ -581,6 +581,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=98"></script>
+  <script src="/static/app.js?v=115"></script>
 </body>
 </html>
