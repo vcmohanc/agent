@@ -72,8 +72,8 @@ function _sendSelectedPendingJobIds() {
 }
 
 function _sendColSpan() {
-  // checkbox + No. + dynamic cols
-  return 2 + (_sendColumns.length || 1);
+  // checkbox + No. + dynamic cols + actions
+  return 3 + (_sendColumns.length || 1);
 }
 
 function _sendCountFor(code, status) {
@@ -254,7 +254,8 @@ function _renderSendHeader() {
   thead.innerHTML =
     `<th style="width:32px"><input type="checkbox" id="sendSelectAll" title="すべて選択"></th>` +
     `<th style="width:40px">No.</th>` +
-    cols.map(c => `<th title="${esc(c.key)}">${esc(c.label || c.key)}</th>`).join('');
+    cols.map(c => `<th title="${esc(c.key)}">${esc(c.label || c.key)}</th>`).join('') +
+    `<th class="send-col-actions" style="width:64px;text-align:center">操作</th>`;
   document.getElementById('sendSelectAll')?.addEventListener('change', e => {
     const on = !!e.target.checked;
     _sendItems.forEach(it => {
@@ -312,6 +313,9 @@ function renderSendSheet() {
       <td class="col-check"><input type="checkbox" class="send-row-chk" data-item-id="${itemId}" data-job-id="${esc(jobId)}" ${checked} /></td>
       <td class="col-no">${idx + 1}</td>
       ${dataCells}
+      <td class="send-col-actions" style="text-align:center">
+        <button type="button" class="order-del-btn send-row-del-btn" data-item-id="${itemId}" title="この明細を削除">🗑</button>
+      </td>
     </tr>`;
   }).join('');
 
@@ -322,6 +326,31 @@ function renderSendSheet() {
       if (chk.checked) _sendSelectedItemIds.add(id);
       else _sendSelectedItemIds.delete(id);
       updateSendBulkUI();
+    });
+  });
+  tbody.querySelectorAll('.send-row-del-btn').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const itemId = Number(btn.dataset.itemId || 0);
+      const code = document.getElementById('sendClientFilter')?.value || '';
+      if (!code || !itemId) return;
+      if (!(await showConfirmToast('この明細を削除しますか？\n（発注一覧・取引先マスタには影響しません）'))) return;
+      btn.disabled = true;
+      try {
+        const r = await dbFetch('/api/db/order-items/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ client_code: code, item_ids: [itemId] }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.detail || '削除に失敗しました');
+        _sendSelectedItemIds.delete(itemId);
+        showToast('明細を削除しました');
+        await refreshSendView();
+      } catch (err) {
+        showToast('削除失敗: ' + err.message, true);
+        btn.disabled = false;
+      }
     });
   });
   updateSendBulkUI();

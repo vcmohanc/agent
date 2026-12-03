@@ -3582,6 +3582,28 @@ button,.btn-sm,.filter-select,.filter-search{
   }
 }
 
+/* Sticky action (delete) column on right edge of 発注送信 sheet */
+#sendSheet th.send-col-actions,
+#sendSheet td.send-col-actions{
+  position:sticky;
+  right:0;
+  text-align:center;
+  white-space:nowrap;
+}
+#sendSheet th.send-col-actions{
+  z-index:6;
+  background:#132e56;
+  box-shadow:-2px 0 4px rgba(15,23,42,.12);
+}
+#sendSheet td.send-col-actions{
+  z-index:4;
+  background:var(--surface);
+  box-shadow:-2px 0 4px rgba(15,23,42,.06);
+}
+#sendSheet tbody tr:hover td.send-col-actions{
+  background:#eef4ff;
+}
+
 /* Very wide desktop: keep sheet usable without huge empty stretch */
 @media(min-width:1600px){
   .order-sheet{ min-width:100%; }
