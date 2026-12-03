@@ -7,7 +7,7 @@ Tables created automatically on startup:
   - ocr_jobs        : one row per OCR job, stores metadata + fused text + client_id FK
   - ocr_job_engines : per-engine sub-results (paddle / docling / deepseek)
   - ocr_tables      : extracted tables from Docling
-  - order_items_*   : one product-line table per seeded client (FK → clients + jobs)
+  - order_items_*   : one permanent product-line table per client (decoupled from ocr_jobs deletion)
 """
 
 import hashlib
@@ -2389,6 +2389,22 @@ def list_order_items(client_code: str, status: str = "pending", limit: int = 500
         return empty
 
 
+def get_order_items_counts() -> dict[str, dict]:
+    """Return {client_code: {pending, sent, total}} across all clients."""
+    if not is_connected():
+        return {}
+    try:
+        clients = list_clients(with_counts=False)
+        with _get_connection() as con:
+            cur = con.cursor(dictionary=True)
+            counts = order_items_mod.count_order_items_by_client(cur, clients)
+            cur.close()
+            return counts
+    except Exception as exc:
+        logger.error("get_order_items_counts failed: %s", exc)
+        return {}
+
+
 def share_create_order_item(client_code: str, fields: dict) -> dict:
     client = _resolve_client_by_code(client_code)
     if not client:
@@ -2821,10 +2837,13 @@ def authenticate_user(username: str, password: str) -> tuple[Optional[dict], str
                 cur.close()
                 return None, "locked"
 
+            # Reset counter if a previous lockout has already expired
+            prior_attempts = 0 if locked_until else int(user.get("failed_attempts") or 0)
+
             if not verify_password(password, user["password_hash"]):
                 max_attempts = get_setting_int("login_max_attempts", _MAX_FAILED_ATTEMPTS, min_val=1, max_val=50)
                 lockout_mins = get_setting_int("login_lockout_minutes", _LOCKOUT_MINUTES, min_val=1, max_val=1440)
-                attempts = int(user.get("failed_attempts") or 0) + 1
+                attempts = prior_attempts + 1
                 if attempts >= max_attempts:
                     lock_exp = now + timedelta(minutes=lockout_mins)
                     cur.execute(
@@ -2834,7 +2853,7 @@ def authenticate_user(username: str, password: str) -> tuple[Optional[dict], str
                     cur.close()
                     return None, "locked"
                 cur.execute(
-                    "UPDATE ocr_users SET failed_attempts = %s WHERE id = %s",
+                    "UPDATE ocr_users SET failed_attempts = %s, locked_until = NULL WHERE id = %s",
                     (attempts, user["id"]),
                 )
                 cur.close()

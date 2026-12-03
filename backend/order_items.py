@@ -189,13 +189,46 @@ def _column_exists(cur, table: str, column: str) -> bool:
     return cur.fetchone() is not None
 
 
+def _drop_job_foreign_keys(cur, table: str) -> int:
+    """Drop any FOREIGN KEY on `table` referencing `ocr_jobs`.
+
+    order_items_* (発注送信 data) is permanent and separated from ocr_jobs
+    (発注一覧 / Job History), so deleting jobs must never cascade-delete
+    order_items rows.
+    """
+    if not _table_exists(cur, table):
+        return 0
+    cur.execute(
+        """
+        SELECT DISTINCT CONSTRAINT_NAME
+          FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = %s
+           AND REFERENCED_TABLE_NAME = 'ocr_jobs'
+           AND CONSTRAINT_NAME IS NOT NULL
+        """,
+        (table,),
+    )
+    rows = cur.fetchall() or []
+    dropped = 0
+    for row in rows:
+        cname = row.get("CONSTRAINT_NAME") if isinstance(row, dict) else row[0]
+        if not cname:
+            continue
+        cur.execute(
+            f"ALTER TABLE {_sql_ident(table)} DROP FOREIGN KEY {_sql_ident(str(cname))}"
+        )
+        dropped += 1
+        logger.info("Dropped job FK %s from %s (order_items decoupled from ocr_jobs)", cname, table)
+    return dropped
+
+
 def _create_order_items_table(cur, code: str, headings: list[str]) -> str:
     table = table_name_for_code(code)
     if code in _HAIBUKIYA_LAYOUT_CODES:
         return _ensure_haibukiya_layout_table(cur, code)
 
     fk_client = f"fk_{table}_client"[:64]
-    fk_job = f"fk_{table}_job"[:64]
     col_ddl = []
     for h in headings:
         col_ddl.append(f"  {_sql_ident(h)} TEXT NULL")
@@ -215,12 +248,11 @@ def _create_order_items_table(cur, code: str, headings: list[str]) -> str:
         INDEX idx_job (job_id),
         INDEX idx_client_job (client_id, job_id),
         CONSTRAINT {_sql_ident(fk_client)} FOREIGN KEY (client_id)
-            REFERENCES ocr_clients (id) ON DELETE CASCADE,
-        CONSTRAINT {_sql_ident(fk_job)} FOREIGN KEY (job_id)
-            REFERENCES ocr_jobs (job_id) ON DELETE CASCADE
+            REFERENCES ocr_clients (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
     cur.execute(ddl)
+    _drop_job_foreign_keys(cur, table)
     return table
 
 
@@ -267,7 +299,6 @@ def _ensure_haibukiya_layout_table(cur, code: str) -> str:
         cur.execute(f"DROP TABLE IF EXISTS {_sql_ident(table)}")
 
     fk_client = f"fk_{table}_client"[:64]
-    fk_job = f"fk_{table}_job"[:64]
     ddl = f"""
     CREATE TABLE IF NOT EXISTS {_sql_ident(table)} (
         id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -297,12 +328,11 @@ def _ensure_haibukiya_layout_table(cur, code: str) -> str:
         KEY idx_job (job_id),
         KEY idx_sent (sent_at),
         CONSTRAINT {_sql_ident(fk_client)} FOREIGN KEY (client_id)
-            REFERENCES ocr_clients (id) ON DELETE CASCADE,
-        CONSTRAINT {_sql_ident(fk_job)} FOREIGN KEY (job_id)
-            REFERENCES ocr_jobs (job_id) ON DELETE CASCADE
+            REFERENCES ocr_clients (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
     cur.execute(ddl)
+    _drop_job_foreign_keys(cur, table)
     _ensure_send_columns(cur, table)
     return table
 
@@ -387,6 +417,18 @@ def ensure_order_item_tables(cur, clients: list[dict], seed_codes: list[str]) ->
             _ensure_heading_columns(cur, table, headings)
         _ensure_send_columns(cur, table)
         created.append(table)
+    # Also decouple any non-seed custom order_items_* tables already present in DB
+    cur.execute(
+        """
+        SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME LIKE 'order\\_items\\_%'
+        """
+    )
+    for row in cur.fetchall() or []:
+        tname = row.get("TABLE_NAME") if isinstance(row, dict) else row[0]
+        if tname:
+            _drop_job_foreign_keys(cur, str(tname))
     ensure_order_send_log(cur)
     return created
 
@@ -947,7 +989,8 @@ def list_order_items(
         item["send_status"] = "sent" if item.get("sent_at") else "pending"
         out.append(item)
 
-    # If legacy rows have extra date keys beyond headings, append those columns once.
+    # If legacy rows have extra date/product keys beyond headings, append those columns
+    # and hide heading columns that are completely empty across all returned rows.
     if not professional and out:
         known = {c["key"] for c in columns}
         extras: list[str] = []
@@ -964,11 +1007,50 @@ def list_order_items(
                     continue
                 if k not in known and k not in extras:
                     extras.append(k)
-        for k in extras:
-            columns.append({"key": k, "label": k})
-            known.add(k)
+        if extras:
+            non_empty_cols = [
+                c for c in columns
+                if any(item.get(c["key"]) not in (None, "") for item in out)
+            ]
+            columns = non_empty_cols + [{"key": k, "label": k} for k in extras]
 
     return {"client_code": code, "columns": columns, "items": out}
+
+
+def count_order_items_by_client(cur, clients: list[dict]) -> dict[str, dict]:
+    """Return {client_code: {pending, sent, total}} for every client with an order_items table."""
+    counts: dict[str, dict] = {}
+    for client in clients or []:
+        raw_code = (client.get("code") or "").strip()
+        if not raw_code:
+            continue
+        code = safe_client_code(raw_code)
+        table = table_name_for_code(code)
+        if not _table_exists(cur, table):
+            counts[raw_code] = {"pending": 0, "sent": 0, "total": 0}
+            continue
+        has_sent_at = _column_exists(cur, table, "sent_at")
+        if has_sent_at:
+            cur.execute(
+                f"""
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN sent_at IS NULL THEN 1 ELSE 0 END) AS pending,
+                       SUM(CASE WHEN sent_at IS NOT NULL THEN 1 ELSE 0 END) AS sent
+                  FROM {_sql_ident(table)}
+                """
+            )
+            row = cur.fetchone() or {}
+            total = int(row.get("total") or 0)
+            pending = int(row.get("pending") or 0)
+            sent = int(row.get("sent") or 0)
+        else:
+            cur.execute(f"SELECT COUNT(*) AS total FROM {_sql_ident(table)}")
+            row = cur.fetchone() or {}
+            total = int(row.get("total") or 0)
+            pending = total
+            sent = 0
+        counts[raw_code] = {"pending": pending, "sent": sent, "total": total}
+    return counts
 
 
 def send_order_items(
@@ -1025,12 +1107,18 @@ def send_order_items(
         if not isinstance(row, dict):
             continue
         item = {k: _serialize_cell(v) for k, v in row.items()}
-        for jk in ("daily_qty",):
+        for jk in ("daily_qty", "extra_json", "row_json", "source_row"):
             if jk in item and isinstance(item[jk], str):
                 try:
                     item[jk] = json.loads(item[jk])
                 except Exception:
                     pass
+        for blob_key in ("extra_json", "row_json", "source_row"):
+            blob = item.get(blob_key)
+            if isinstance(blob, dict):
+                for k, v in blob.items():
+                    if k not in item or item.get(k) in (None, ""):
+                        item[k] = v
         payload.append(item)
 
     if not payload:

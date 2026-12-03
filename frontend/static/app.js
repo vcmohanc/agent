@@ -55,39 +55,86 @@ const API_BASE = location.protocol === "file:" ? "http://localhost:8080" : "";
 // ============================================================
 let _sendLoaded = false;
 let _sendClients = [];
+let _sendCounts = {};
 let _sendItems = [];
 let _sendColumns = [];
 let _sendSelectedJobs = new Set();
+let _sendUserPickedClient = false;
 
 function _sendColSpan() {
   // checkbox + No. + dynamic cols
   return 2 + (_sendColumns.length || 1);
 }
 
-async function initSendView() {
-  if (_sendLoaded) {
-    await loadSendItems();
-    return;
+function _sendCountFor(code, status) {
+  const c = _sendCounts[code];
+  if (!c) return 0;
+  if (status === 'sent') return Number(c.sent || 0);
+  if (status === 'all') return Number(c.total || 0);
+  return Number(c.pending || 0);
+}
+
+function _pickBestSendClient(currentCode, status) {
+  const hasCode = code => _sendClients.some(c => c.code === code);
+  if (_sendUserPickedClient && currentCode && hasCode(currentCode)) {
+    return currentCode;
+  }
+  if (currentCode && hasCode(currentCode) && _sendCountFor(currentCode, status) > 0) {
+    return currentCode;
+  }
+  const withStatus = _sendClients.filter(c => _sendCountFor(c.code, status) > 0);
+  if (withStatus.length) {
+    const pref = withStatus.find(c => c.code === 'haibukiya') || withStatus[0];
+    return pref.code;
+  }
+  const withAny = _sendClients.filter(c => _sendCountFor(c.code, 'all') > 0);
+  if (withAny.length) {
+    const pref = withAny.find(c => c.code === 'haibukiya') || withAny[0];
+    return pref.code;
+  }
+  const fallback = _sendClients.find(c => c.code === 'haibukiya') || _sendClients[0];
+  return fallback ? fallback.code : '';
+}
+
+function _renderSendClientOptions(selectedCode, status) {
+  const sel = document.getElementById('sendClientFilter');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">取引先を選択…</option>' +
+    _sendClients.map(c => {
+      const cnt = _sendCountFor(c.code, status);
+      const badge = cnt > 0 ? ` (${cnt}件)` : '';
+      return `<option value="${esc(c.code)}" data-id="${c.id}">${esc(c.name_ja)}${c.name_en ? ' / ' + esc(c.name_en) : ''}${badge}</option>`;
+    }).join('');
+  if (selectedCode) sel.value = selectedCode;
+}
+
+async function refreshSendView() {
+  const sel = document.getElementById('sendClientFilter');
+  const prevCode = sel?.value || '';
+  const status = document.getElementById('sendStatusFilter')?.value || 'pending';
+  const tbody = document.getElementById('sendSheetBody');
+  if (!_sendLoaded && tbody) {
+    tbody.innerHTML = `<tr><td colspan="${_sendColSpan()}" class="sheet-loading">読み込み中…</td></tr>`;
   }
   _sendLoaded = true;
-  const tbody = document.getElementById('sendSheetBody');
-  if (tbody) tbody.innerHTML = `<tr><td colspan="${_sendColSpan()}" class="sheet-loading">読み込み中…</td></tr>`;
   try {
-    const res = await dbFetch('/api/db/clients');
-    _sendClients = res.ok ? await res.json() : [];
+    const [clientsRes, countsRes] = await Promise.all([
+      dbFetch('/api/db/clients'),
+      dbFetch('/api/db/order-items/counts'),
+    ]);
+    _sendClients = clientsRes.ok ? await clientsRes.json() : [];
+    _sendCounts = countsRes.ok ? await countsRes.json() : {};
   } catch {
-    _sendClients = [];
+    _sendClients = _sendClients || [];
+    _sendCounts = _sendCounts || {};
   }
-  const sel = document.getElementById('sendClientFilter');
-  if (sel) {
-    const preferred = _sendClients.find(c => c.code === 'haibukiya') || _sendClients[0];
-    sel.innerHTML = '<option value="">取引先を選択…</option>' +
-      _sendClients.map(c =>
-        `<option value="${esc(c.code)}" data-id="${c.id}">${esc(c.name_ja)}${c.name_en ? ' / ' + esc(c.name_en) : ''}</option>`
-      ).join('');
-    if (preferred) sel.value = preferred.code;
-  }
+  const nextCode = _pickBestSendClient(prevCode, status);
+  _renderSendClientOptions(nextCode, status);
   await loadSendItems();
+}
+
+async function initSendView() {
+  await refreshSendView();
 }
 
 async function loadSendItems() {
@@ -217,7 +264,27 @@ function renderSendSheet() {
   if (countEl) countEl.textContent = `${_sendItems.length} 件`;
   if (!tbody) return;
   if (!_sendItems.length) {
-    tbody.innerHTML = `<tr><td colspan="${span}" class="sheet-empty">明細がありません。</td></tr>`;
+    const curCode = document.getElementById('sendClientFilter')?.value || '';
+    const status = document.getElementById('sendStatusFilter')?.value || 'pending';
+    const others = _sendClients.filter(c => c.code !== curCode && _sendCountFor(c.code, status) > 0);
+    if (others.length) {
+      const chips = others.map(c => {
+        const cnt = _sendCountFor(c.code, status);
+        return `<button type="button" class="btn-sm send-jump-client" data-code="${esc(c.code)}" style="margin-left:6px">${esc(c.name_ja)} (${cnt}件)</button>`;
+      }).join('');
+      tbody.innerHTML = `<tr><td colspan="${span}" class="sheet-empty">この取引先には明細がありません。他の取引先にデータがあります：${chips}</td></tr>`;
+      tbody.querySelectorAll('.send-jump-client').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const sel = document.getElementById('sendClientFilter');
+          if (sel) sel.value = btn.dataset.code || '';
+          _sendUserPickedClient = true;
+          _sendSelectedJobs.clear();
+          loadSendItems();
+        });
+      });
+    } else {
+      tbody.innerHTML = `<tr><td colspan="${span}" class="sheet-empty">明細がありません。</td></tr>`;
+    }
     updateSendBulkUI();
     return;
   }
@@ -265,14 +332,19 @@ function updateSendBulkUI() {
 }
 
 document.getElementById('sendClientFilter')?.addEventListener('change', () => {
+  _sendUserPickedClient = true;
   _sendSelectedJobs.clear();
   loadSendItems();
 });
 document.getElementById('sendStatusFilter')?.addEventListener('change', () => {
   _sendSelectedJobs.clear();
+  const sel = document.getElementById('sendClientFilter');
+  const status = document.getElementById('sendStatusFilter')?.value || 'pending';
+  const nextCode = _pickBestSendClient(sel?.value || '', status);
+  _renderSendClientOptions(nextCode, status);
   loadSendItems();
 });
-document.getElementById('sendRefreshBtn')?.addEventListener('click', () => loadSendItems());
+document.getElementById('sendRefreshBtn')?.addEventListener('click', () => refreshSendView());
 document.getElementById('sendBulkClearBtn')?.addEventListener('click', () => {
   _sendSelectedJobs.clear();
   renderSendSheet();
@@ -308,7 +380,7 @@ document.getElementById('sendOrderBtn')?.addEventListener('click', async () => {
       const lines = [labels.map(h => `"${String(h).replace(/"/g, '""')}"`).join(',')];
       body.items.forEach(it => {
         lines.push(headers.map(h => {
-          let v = it[h];
+          let v = h === 'row_no' && it[h] == null ? it.row_index : it[h];
           if (v != null && typeof v === 'object') v = JSON.stringify(v);
           const s = v == null ? '' : String(v);
           return `"${s.replace(/"/g, '""')}"`;
@@ -324,7 +396,7 @@ document.getElementById('sendOrderBtn')?.addEventListener('click', async () => {
       URL.revokeObjectURL(url);
     }
     _sendSelectedJobs.clear();
-    await loadSendItems();
+    await refreshSendView();
   } catch (e) {
     showToast('送信失敗: ' + e.message, true);
   } finally {

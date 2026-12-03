@@ -1361,6 +1361,15 @@ class SendOrderPayload(BaseModel):
     note: Optional[str] = Field(default="", max_length=255)
 
 
+@app.get("/api/db/order-items/counts", dependencies=[Depends(_require_api_key)])
+async def api_order_items_counts(request: Request):
+    """Return pending/sent/total order_items counts per client_code for 発注送信."""
+    _check_rate_limit(request, "db_read", max_requests=120, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    return db.get_order_items_counts()
+
+
 @app.get("/api/db/order-items", dependencies=[Depends(_require_api_key)])
 async def api_list_order_items(
     request: Request,

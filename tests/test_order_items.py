@@ -98,14 +98,18 @@ def test_ensure_tables_and_sync_roundtrip():
         assert extras.get("11/03") == "1"
         cur.close()
 
+    # Deleting the job from 発注一覧 / Job History must NOT delete 発注送信 data
     assert db.delete_job(saved_id)
     with db._get_connection() as con:
         cur = con.cursor()
+        table = oi.table_name_for_code("greenwald")
         cur.execute(
-            f"SELECT COUNT(*) FROM `{oi.table_name_for_code('greenwald')}` WHERE job_id = %s",
+            f"SELECT COUNT(*) FROM `{table}` WHERE job_id = %s",
             (saved_id,),
         )
-        assert cur.fetchone()[0] == 0
+        assert cur.fetchone()[0] == 1, "order_items row must persist after job deletion"
+        # Clean up test row explicitly
+        cur.execute(f"DELETE FROM `{table}` WHERE job_id = %s", (saved_id,))
         cur.close()
 
 
@@ -127,7 +131,7 @@ def test_all_seed_tables_linked_to_clients():
             )
             refs = {r["REFERENCED_TABLE_NAME"] for r in cur.fetchall()}
             assert "ocr_clients" in refs, code
-            assert "ocr_jobs" in refs, code
+            assert "ocr_jobs" not in refs, f"{code} must not cascade-delete with ocr_jobs"
         cur.close()
 
 
