@@ -1,10 +1,15 @@
 # =============================================================================
 # Dockerfile — OCR Web App (PaddleOCR + Docling + DeepSeek-OCR)
-# Base: Python 3.11-slim (matches venv Python version)
+# Base: Python 3.11-slim (CPU-only PyTorch by default; override TORCH_INDEX_URL
+#       via docker-compose.gpu.yml for CUDA builds)
 # =============================================================================
 
+ARG BASE_IMAGE=python:3.11-slim
+
 # ── Stage 1: dependency builder ──────────────────────────────────────────────
-FROM python:3.11-slim AS builder
+FROM ${BASE_IMAGE} AS builder
+
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 
 # System libraries needed to compile/install OCR packages
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -15,22 +20,36 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgcc-s1 \
     && rm -rf /var/lib/apt/lists/*
 
+# Use an isolated venv so builder -> runtime copy is clean and pip respects
+# pre-installed CPU torch/torchvision wheels without re-pulling CUDA packages.
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
 WORKDIR /build
 
 # Copy requirements first for layer caching
 COPY requirements.txt .
 
-# Install all Python deps into /install (no venv needed in Docker)
 RUN pip install --upgrade pip && \
-    pip install --prefix=/install --no-cache-dir -r requirements.txt
+    if [ -n "$TORCH_INDEX_URL" ]; then \
+        pip install --no-cache-dir --index-url "$TORCH_INDEX_URL" \
+            "torch>=2.1.0" "torchvision>=0.16.0"; \
+    fi && \
+    pip install --no-cache-dir \
+        ${TORCH_INDEX_URL:+--extra-index-url "$TORCH_INDEX_URL"} \
+        -r requirements.txt
 
 
 # ── Stage 2: runtime ─────────────────────────────────────────────────────────
-FROM python:3.11-slim AS runtime
+FROM ${BASE_IMAGE} AS runtime
 
 LABEL maintainer="ocr-webapp" \
       description="Triple-engine OCR: PaddleOCR + Docling + DeepSeek-OCR" \
       version="2.0.0"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH"
 
 # Runtime-only OS libraries
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -41,8 +60,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy installed Python packages from builder
-COPY --from=builder /install /usr/local
+# Copy installed Python virtual environment from builder
+COPY --from=builder /opt/venv /opt/venv
 
 # Create non-root user for security
 RUN useradd -m -u 1000 ocruser
@@ -64,6 +83,6 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
 
 EXPOSE 8080
 
-# Use run.py so .env is loaded and sys.path is configured correctly
+# Use run.py so sys.path and uvicorn settings are configured consistently
 CMD ["python", "run.py"]
 

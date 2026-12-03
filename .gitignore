@@ -24,7 +24,14 @@ build/
 
 # Environment / secrets — NEVER commit
 .env
+.env.*
 !.env.example
+*.pem
+*.key
+
+# Local AI / audit directories
+.claude/
+CLAUDE-SECURITY-*/
 
 # Uploaded files and OCR results (use Docker volumes or object storage)
 uploads/

@@ -29,10 +29,23 @@ dist/
 build/
 .eggs/
 
-# Environment files (secrets — injected via compose env or Docker secrets)
+# Environment files & keys (secrets — injected via compose env or Docker secrets)
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+
+# Docker & local helper scripts
+Dockerfile*
+docker-compose*.yml
+Makefile
+*.ps1
+*.bat
+setup.sh
+*.log
+.claude/
+CLAUDE-SECURITY-*/
 
 # Docs & CI
 *.md

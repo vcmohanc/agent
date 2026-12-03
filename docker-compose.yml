@@ -20,15 +20,16 @@ services:
     container_name: ocr-app
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${APP_BIND_ADDR:-0.0.0.0}:${APP_PORT:-8080}:8080"
     environment:
       # MySQL — points to the db service defined below
       MYSQL_HOST:     db
       MYSQL_PORT:     "3306"
-      MYSQL_USER:     ocruser
+      MYSQL_USER:     ${MYSQL_USER:-ocruser}
       # Required via .env — no weak compose defaults (see .env.example)
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env — see .env.example}
-      MYSQL_DATABASE: ocrdatabasedb
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ocrdatabasedb}
+      MYSQL_SSL_DISABLED: ${MYSQL_SSL_DISABLED:-true}
       # Security & API Authentication
       OCR_API_KEY:     ${OCR_API_KEY:-}
       REQUIRE_AUTH:    ${REQUIRE_AUTH:-false}
@@ -39,7 +40,9 @@ services:
       ADMIN_USERNAME:  ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD:  ${ADMIN_PASSWORD:-}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-43200}
+      MAX_QUEUED_JOBS: ${MAX_QUEUED_JOBS:-20}
       BIND_HOST:       ${BIND_HOST:-0.0.0.0}
+      PORT:            "8080"
     volumes:
       # Persist uploaded files and OCR results across container restarts
       - uploads_data:/app/uploads
@@ -66,8 +69,8 @@ services:
     restart: unless-stopped
     environment:
       MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env — see .env.example}
-      MARIADB_DATABASE:      ocrdatabasedb
-      MARIADB_USER:          ocruser
+      MARIADB_DATABASE:      ${MYSQL_DATABASE:-ocrdatabasedb}
+      MARIADB_USER:          ${MYSQL_USER:-ocruser}
       MARIADB_PASSWORD:      ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env — see .env.example}
     volumes:
       - db_data:/var/lib/mysql
