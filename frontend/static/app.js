@@ -58,8 +58,18 @@ let _sendClients = [];
 let _sendCounts = {};
 let _sendItems = [];
 let _sendColumns = [];
-let _sendSelectedJobs = new Set();
+let _sendSelectedItemIds = new Set();
 let _sendUserPickedClient = false;
+
+function _sendSelectedPendingJobIds() {
+  const jobs = new Set();
+  _sendItems.forEach(it => {
+    if (!it.sent_at && it.id != null && _sendSelectedItemIds.has(Number(it.id)) && it.job_id) {
+      jobs.add(it.job_id);
+    }
+  });
+  return Array.from(jobs);
+}
 
 function _sendColSpan() {
   // checkbox + No. + dynamic cols
@@ -143,7 +153,7 @@ async function loadSendItems() {
   const tbody = document.getElementById('sendSheetBody');
   const countEl = document.getElementById('sendRowCount');
   const sendBtn = document.getElementById('sendOrderBtn');
-  _sendSelectedJobs.clear();
+  _sendSelectedItemIds.clear();
   updateSendBulkUI();
   if (!code) {
     _sendColumns = [];
@@ -248,9 +258,10 @@ function _renderSendHeader() {
   document.getElementById('sendSelectAll')?.addEventListener('change', e => {
     const on = !!e.target.checked;
     _sendItems.forEach(it => {
-      if (it.sent_at) return;
-      if (on) _sendSelectedJobs.add(it.job_id);
-      else _sendSelectedJobs.delete(it.job_id);
+      if (it.id == null) return;
+      const id = Number(it.id);
+      if (on) _sendSelectedItemIds.add(id);
+      else _sendSelectedItemIds.delete(id);
     });
     renderSendSheet();
   });
@@ -278,7 +289,7 @@ function renderSendSheet() {
           const sel = document.getElementById('sendClientFilter');
           if (sel) sel.value = btn.dataset.code || '';
           _sendUserPickedClient = true;
-          _sendSelectedJobs.clear();
+          _sendSelectedItemIds.clear();
           loadSendItems();
         });
       });
@@ -291,13 +302,14 @@ function renderSendSheet() {
   const cols = _sendColumns || [];
   tbody.innerHTML = _sendItems.map((it, idx) => {
     const jobId = it.job_id || '';
-    const checked = _sendSelectedJobs.has(jobId) ? 'checked' : '';
+    const itemId = it.id != null ? Number(it.id) : 0;
+    const checked = itemId && _sendSelectedItemIds.has(itemId) ? 'checked' : '';
     const dataCells = cols.map(c => {
       const cls = c.format === 'daily_qty' ? ' style="font-size:11px;white-space:nowrap"' : '';
       return `<td${cls}>${_sendCellValue(it, c)}</td>`;
     }).join('');
-    return `<tr data-job-id="${esc(jobId)}">
-      <td class="col-check"><input type="checkbox" class="send-row-chk" data-job-id="${esc(jobId)}" ${checked} ${it.sent_at ? 'disabled' : ''} /></td>
+    return `<tr data-job-id="${esc(jobId)}" data-item-id="${itemId}">
+      <td class="col-check"><input type="checkbox" class="send-row-chk" data-item-id="${itemId}" data-job-id="${esc(jobId)}" ${checked} /></td>
       <td class="col-no">${idx + 1}</td>
       ${dataCells}
     </tr>`;
@@ -305,9 +317,10 @@ function renderSendSheet() {
 
   tbody.querySelectorAll('.send-row-chk').forEach(chk => {
     chk.addEventListener('change', () => {
-      const id = chk.dataset.jobId;
-      if (chk.checked) _sendSelectedJobs.add(id);
-      else _sendSelectedJobs.delete(id);
+      const id = Number(chk.dataset.itemId || 0);
+      if (!id) return;
+      if (chk.checked) _sendSelectedItemIds.add(id);
+      else _sendSelectedItemIds.delete(id);
       updateSendBulkUI();
     });
   });
@@ -318,26 +331,27 @@ function updateSendBulkUI() {
   const bar = document.getElementById('sendBulkBar');
   const count = document.getElementById('sendBulkCount');
   const sendBtn = document.getElementById('sendOrderBtn');
-  const n = _sendSelectedJobs.size;
+  const n = _sendSelectedItemIds.size;
+  const pendingJobs = _sendSelectedPendingJobIds();
   if (count) count.textContent = String(n);
   if (bar) bar.classList.toggle('hidden', n === 0);
-  if (sendBtn) sendBtn.disabled = n === 0;
+  if (sendBtn) sendBtn.disabled = pendingJobs.length === 0;
   const selectAll = document.getElementById('sendSelectAll');
   if (selectAll) {
-    const pending = _sendItems.filter(it => !it.sent_at);
-    const checkedPending = pending.filter(it => _sendSelectedJobs.has(it.job_id)).length;
-    selectAll.checked = pending.length > 0 && checkedPending === pending.length;
-    selectAll.indeterminate = checkedPending > 0 && checkedPending < pending.length;
+    const selectable = _sendItems.filter(it => it.id != null);
+    const checkedCount = selectable.filter(it => _sendSelectedItemIds.has(Number(it.id))).length;
+    selectAll.checked = selectable.length > 0 && checkedCount === selectable.length;
+    selectAll.indeterminate = checkedCount > 0 && checkedCount < selectable.length;
   }
 }
 
 document.getElementById('sendClientFilter')?.addEventListener('change', () => {
   _sendUserPickedClient = true;
-  _sendSelectedJobs.clear();
+  _sendSelectedItemIds.clear();
   loadSendItems();
 });
 document.getElementById('sendStatusFilter')?.addEventListener('change', () => {
-  _sendSelectedJobs.clear();
+  _sendSelectedItemIds.clear();
   const sel = document.getElementById('sendClientFilter');
   const status = document.getElementById('sendStatusFilter')?.value || 'pending';
   const nextCode = _pickBestSendClient(sel?.value || '', status);
@@ -346,11 +360,87 @@ document.getElementById('sendStatusFilter')?.addEventListener('change', () => {
 });
 document.getElementById('sendRefreshBtn')?.addEventListener('click', () => refreshSendView());
 document.getElementById('sendBulkClearBtn')?.addEventListener('click', () => {
-  _sendSelectedJobs.clear();
+  _sendSelectedItemIds.clear();
   renderSendSheet();
 });
+document.getElementById('sendBulkDeleteBtn')?.addEventListener('click', async () => {
+  const sel = document.getElementById('sendClientFilter');
+  const code = sel?.value || '';
+  const itemIds = Array.from(_sendSelectedItemIds);
+  if (!code || !itemIds.length) {
+    showToast('削除対象を選択してください', true);
+    return;
+  }
+  if (!(await showConfirmToast(`選択した ${itemIds.length} 件の明細を削除しますか？\n（発注一覧・取引先マスタには影響しません）`))) return;
+  const btn = document.getElementById('sendBulkDeleteBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '削除中…'; }
+  try {
+    const r = await dbFetch('/api/db/order-items/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_code: code, item_ids: itemIds }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || '削除に失敗しました');
+    showToast(`${body.deleted || 0} 件の明細を削除しました`);
+    _sendSelectedItemIds.clear();
+    await refreshSendView();
+  } catch (e) {
+    showToast('削除失敗: ' + e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🗑 選択削除'; }
+  }
+});
+document.getElementById('sendClearClientBtn')?.addEventListener('click', async () => {
+  const sel = document.getElementById('sendClientFilter');
+  const code = sel?.value || '';
+  if (!code) {
+    showToast('取引先を選択してください', true);
+    return;
+  }
+  const clientLabel = sel?.selectedOptions?.[0]?.textContent || code;
+  if (!(await showConfirmToast(`${clientLabel}\nこの取引先の明細データをすべて削除しますか？\n（取引先マスタ・発注一覧は保持されます）`))) return;
+  const btn = document.getElementById('sendClearClientBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '削除中…'; }
+  try {
+    const r = await dbFetch('/api/db/order-items/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_code: code, status: 'all' }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || '削除に失敗しました');
+    showToast(`${body.deleted || 0} 件の明細を削除しました`);
+    _sendSelectedItemIds.clear();
+    await refreshSendView();
+  } catch (e) {
+    showToast('削除失敗: ' + e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🗑 取引先削除'; }
+  }
+});
+document.getElementById('sendClearAllBtn')?.addEventListener('click', async () => {
+  if (!(await showConfirmToast('全取引先の「発注送信」テーブルデータをすべて削除してリセットしますか？\n（取引先マスタ・発注一覧・解析履歴は保持されます）'))) return;
+  const btn = document.getElementById('sendClearAllBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '削除中…'; }
+  try {
+    const r = await dbFetch('/api/db/order-items/clear-all', {
+      method: 'POST',
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || '削除に失敗しました');
+    showToast(`全取引先 (${body.tables_cleared || 0} テーブル / ${body.deleted_items || 0} 件) のデータを削除しました`);
+    _sendSelectedItemIds.clear();
+    _sendUserPickedClient = false;
+    await refreshSendView();
+  } catch (e) {
+    showToast('削除失敗: ' + e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🗑 全取引先リセット'; }
+  }
+});
 function clearSendDisplay(message = '送信が完了しました。表示データをクリアしました。') {
-  _sendSelectedJobs.clear();
+  _sendSelectedItemIds.clear();
   _sendItems = [];
   _sendColumns = [];
   _renderSendHeader();
@@ -368,9 +458,9 @@ document.getElementById('sendOrderBtn')?.addEventListener('click', async () => {
   const code = sel?.value || '';
   const opt = sel?.selectedOptions?.[0];
   const clientId = opt ? Number(opt.dataset.id || 0) : 0;
-  const jobIds = Array.from(_sendSelectedJobs);
+  const jobIds = _sendSelectedPendingJobIds();
   if (!clientId || !jobIds.length) {
-    showToast('取引先と送信対象を選択してください', true);
+    showToast('取引先と未送信の送信対象を選択してください', true);
     return;
   }
   const clientLabel = opt?.textContent || code;

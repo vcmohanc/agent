@@ -340,10 +340,13 @@
           <div class="order-toolbar-actions">
             <button class="btn-sm" id="sendRefreshBtn" title="再読み込み">↻ 更新</button>
             <button class="btn-sm btn-primary" id="sendOrderBtn" title="選択した発注を送信" disabled>📤 発注送信</button>
+            <button class="btn-sm" id="sendClearClientBtn" title="選択中取引先の明細データをすべて削除（取引先マスタは保持）" style="color:#dc2626;border-color:#dc2626">🗑 取引先削除</button>
+            <button class="btn-sm" id="sendClearAllBtn" title="全取引先の明細データを削除してリセット（取引先マスタ・発注一覧は保持）" style="color:#dc2626;border-color:#dc2626">🗑 全取引先リセット</button>
           </div>
         </div>
         <div id="sendBulkBar" class="bulk-bar hidden">
           <span id="sendBulkCount">0</span> 件選択中
+          <button id="sendBulkDeleteBtn" class="btn-sm" style="color:#dc2626;border-color:#dc2626">🗑 選択削除</button>
           <button id="sendBulkClearBtn" class="btn-sm">選択解除</button>
         </div>
         <div class="order-sheet-outer">
@@ -753,6 +756,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=128"></script>
+  <script src="/static/app.js?v=129"></script>
 </body>
 </html>

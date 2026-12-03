@@ -2408,6 +2408,45 @@ def get_order_items_counts() -> dict[str, dict]:
         return {}
 
 
+def delete_order_items_by_ids(client_code: str, item_ids: list[int]) -> dict:
+    """Delete selected rows from order_items_<client_code>."""
+    if not is_connected():
+        raise RuntimeError("Database not connected")
+    client = _resolve_client_by_code(client_code)
+    if not client:
+        raise ValueError("client not found")
+    with _get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        res = order_items_mod.delete_order_items_by_ids(cur, client=client, item_ids=item_ids)
+        cur.close()
+        return res
+
+
+def clear_client_order_items(client_code: str, status: str = "all") -> dict:
+    """Clear rows from one client's order_items_<client_code> table."""
+    if not is_connected():
+        raise RuntimeError("Database not connected")
+    client = _resolve_client_by_code(client_code)
+    if not client:
+        raise ValueError("client not found")
+    with _get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        res = order_items_mod.clear_client_order_items(cur, client=client, status=status)
+        cur.close()
+        return res
+
+
+def clear_all_order_items() -> dict:
+    """Clear all order_items_* tables and order_send_log (keeps ocr_clients & ocr_jobs)."""
+    if not is_connected():
+        raise RuntimeError("Database not connected")
+    with _get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        res = order_items_mod.clear_all_order_items(cur)
+        cur.close()
+        return res
+
+
 def share_create_order_item(client_code: str, fields: dict) -> dict:
     client = _resolve_client_by_code(client_code)
     if not client:

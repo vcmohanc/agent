@@ -1053,6 +1053,90 @@ def count_order_items_by_client(cur, clients: list[dict]) -> dict[str, dict]:
     return counts
 
 
+def delete_order_items_by_ids(cur, *, client: dict, item_ids: list[int]) -> dict:
+    """Delete specific rows by primary key `id` from order_items_<code>."""
+    code = safe_client_code(client.get("code") or "")
+    table = table_name_for_code(code)
+    clean_ids = [int(i) for i in (item_ids or []) if int(i) > 0]
+    if not clean_ids:
+        raise ValueError("item_ids required")
+    if not _table_exists(cur, table):
+        return {"client_code": code, "table": table, "deleted": 0}
+    placeholders = ",".join(["%s"] * len(clean_ids))
+    cur.execute(
+        f"DELETE FROM {_sql_ident(table)} WHERE id IN ({placeholders})",
+        tuple(clean_ids),
+    )
+    deleted = int(cur.rowcount or 0)
+    return {"client_code": code, "table": table, "deleted": deleted}
+
+
+def clear_client_order_items(cur, *, client: dict, status: str = "all") -> dict:
+    """Delete rows from a single client's order_items_<code> table (and send log if status='all')."""
+    code = safe_client_code(client.get("code") or "")
+    table = table_name_for_code(code)
+    deleted = 0
+    log_deleted = 0
+    if _table_exists(cur, table):
+        _ensure_send_columns(cur, table)
+        if status == "pending":
+            cur.execute(f"DELETE FROM {_sql_ident(table)} WHERE sent_at IS NULL")
+        elif status == "sent":
+            cur.execute(f"DELETE FROM {_sql_ident(table)} WHERE sent_at IS NOT NULL")
+        else:
+            cur.execute(f"DELETE FROM {_sql_ident(table)}")
+        deleted = int(cur.rowcount or 0)
+    if status in ("all", "sent") and _table_exists(cur, "order_send_log"):
+        cid = client.get("id")
+        if cid:
+            cur.execute("DELETE FROM order_send_log WHERE client_id = %s", (int(cid),))
+        else:
+            cur.execute("DELETE FROM order_send_log WHERE client_code = %s", (code,))
+        log_deleted = int(cur.rowcount or 0)
+    return {
+        "client_code": code,
+        "table": table,
+        "deleted": deleted,
+        "log_deleted": log_deleted,
+    }
+
+
+def clear_all_order_items(cur) -> dict:
+    """Delete all rows from every order_items_* table and order_send_log.
+
+    Keeps ocr_clients (取引先マスタ) and ocr_jobs (発注一覧 / Job History) intact.
+    """
+    cur.execute(
+        """
+        SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME LIKE 'order\\_items\\_%'
+        """
+    )
+    tables = [
+        str(row.get("TABLE_NAME") if isinstance(row, dict) else row[0])
+        for row in (cur.fetchall() or [])
+        if (row.get("TABLE_NAME") if isinstance(row, dict) else row[0])
+    ]
+    per_table: dict[str, int] = {}
+    deleted_items = 0
+    for t in tables:
+        cur.execute(f"DELETE FROM {_sql_ident(t)}")
+        cnt = int(cur.rowcount or 0)
+        per_table[t] = cnt
+        deleted_items += cnt
+    deleted_logs = 0
+    if _table_exists(cur, "order_send_log"):
+        cur.execute("DELETE FROM order_send_log")
+        deleted_logs = int(cur.rowcount or 0)
+    return {
+        "tables_cleared": len(tables),
+        "deleted_items": deleted_items,
+        "deleted_logs": deleted_logs,
+        "per_table": per_table,
+    }
+
+
 def send_order_items(
     cur,
     *,

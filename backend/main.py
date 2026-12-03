@@ -1366,6 +1366,80 @@ class SendOrderPayload(BaseModel):
     note: Optional[str] = Field(default="", max_length=255)
 
 
+class DeleteOrderItemsPayload(BaseModel):
+    client_code: str = Field(..., min_length=1, max_length=64)
+    item_ids: list[int] = Field(..., min_length=1)
+
+
+class ClearClientOrderItemsPayload(BaseModel):
+    client_code: str = Field(..., min_length=1, max_length=64)
+    status: str = Field(default="all", pattern="^(pending|sent|all)$")
+
+
+@app.post("/api/db/order-items/delete", dependencies=[Depends(_require_api_key)])
+async def api_delete_order_items(request: Request, payload: DeleteOrderItemsPayload):
+    """Delete selected rows by id from order_items_<client_code>."""
+    _check_rate_limit(request, "db_write", max_requests=60, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    try:
+        result = db.delete_order_items_by_ids(
+            client_code=payload.client_code,
+            item_ids=payload.item_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    _audit(
+        request,
+        "order_items_delete",
+        f"client={result.get('client_code')} deleted={result.get('deleted')}",
+    )
+    return result
+
+
+@app.post("/api/db/order-items/clear", dependencies=[Depends(_require_api_key)])
+async def api_clear_client_order_items(request: Request, payload: ClearClientOrderItemsPayload):
+    """Clear rows from a single client's order_items table (keeps ocr_clients & ocr_jobs)."""
+    _check_rate_limit(request, "db_write", max_requests=30, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    try:
+        result = db.clear_client_order_items(
+            client_code=payload.client_code,
+            status=payload.status,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    _audit(
+        request,
+        "order_items_clear_client",
+        f"client={result.get('client_code')} status={payload.status} deleted={result.get('deleted')}",
+    )
+    return result
+
+
+@app.post("/api/db/order-items/clear-all", dependencies=[Depends(_require_api_key)])
+async def api_clear_all_order_items(request: Request):
+    """Clear all order_items_* tables and order_send_log (keeps ocr_clients & ocr_jobs)."""
+    _check_rate_limit(request, "db_write", max_requests=10, window_s=60)
+    if not db.is_connected():
+        raise HTTPException(status_code=503, detail="Database not connected")
+    try:
+        result = db.clear_all_order_items()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    _audit(
+        request,
+        "order_items_clear_all",
+        f"tables={result.get('tables_cleared')} deleted_items={result.get('deleted_items')} deleted_logs={result.get('deleted_logs')}",
+    )
+    return result
+
+
 @app.get("/api/db/order-items/counts", dependencies=[Depends(_require_api_key)])
 async def api_order_items_counts(request: Request):
     """Return pending/sent/total order_items counts per client_code for 発注送信."""
