@@ -1659,7 +1659,6 @@ def save_extracted_job(
             ),
         )
         _insert_engine_and_table_rows(cur, save_id, result_to_store)
-        _sync_order_items(cur, save_id, matched_client, result_to_store)
         cur.close()
 
     return {
@@ -1734,7 +1733,6 @@ def save_job_done(
             )
 
             _insert_engine_and_table_rows(cur, job_id, result)
-            _sync_order_items(cur, job_id, matched_client, result)
             cur.close()
         return matched_client
     except Exception as exc:
@@ -1811,10 +1809,11 @@ def get_job_result(job_id: str) -> Optional[dict]:
         return None
 
 
-def update_job_result(job_id: str, result: dict) -> dict:
+def update_job_result(job_id: str, result: dict, sync_order_items: bool = False) -> dict:
     """
-    Persist manually edited result_json / fused_text / client_id, then sync
-    product lines into order_items_<client_code>.
+    Persist manually edited result_json / fused_text / client_id.
+    Only syncs product lines into order_items_<client_code> (shown in 発注送信)
+    when sync_order_items=True (explicit click on the 保存 button).
 
     Returns {"ok": bool, "order_items_saved": int, "order_items_table": str|None}.
     """
@@ -1838,55 +1837,59 @@ def update_job_result(job_id: str, result: dict) -> dict:
         result_json = json.dumps(result, ensure_ascii=False, default=str)
         saved_rows = 0
         table_name = None
+        job_exists = False
         with _get_connection() as con:
             cur = con.cursor()
             cur.execute("SELECT 1 FROM ocr_jobs WHERE job_id = %s LIMIT 1", (job_id,))
-            if cur.fetchone() is None:
+            job_exists = cur.fetchone() is not None
+            if not job_exists and not sync_order_items:
                 cur.close()
                 return empty
-            if has_client_key:
-                cur.execute(
-                    """
-                    UPDATE ocr_jobs
-                       SET result_json = %s,
-                           fused_text  = %s,
-                           client_id   = %s,
-                           updated_at  = %s
-                     WHERE job_id = %s
-                    """,
-                    (result_json, fused_text, new_client_id, datetime.utcnow(), job_id),
-                )
-            else:
-                cur.execute(
-                    """
-                    UPDATE ocr_jobs
-                       SET result_json = %s,
-                           fused_text  = %s,
-                           updated_at  = %s
-                     WHERE job_id = %s
-                    """,
-                    (result_json, fused_text, datetime.utcnow(), job_id),
-                )
-            sync_client = None
-            if isinstance(client_obj, dict) and client_obj.get("id") and client_obj.get("code"):
-                sync_client = _client_public_dict(client_obj)
-            if sync_client is None and new_client_id:
-                sync_client = _client_public_dict(get_client_by_id(int(new_client_id)))
-            elif sync_client is None and not has_client_key:
-                cur.execute("SELECT client_id FROM ocr_jobs WHERE job_id = %s", (job_id,))
-                row = cur.fetchone()
-                cid = row[0] if row else None
-                if cid:
-                    sync_client = _client_public_dict(get_client_by_id(int(cid)))
-            saved_rows = _sync_order_items(cur, job_id, sync_client, result)
-            if sync_client and sync_client.get("code"):
-                try:
-                    table_name = order_items_mod.table_name_for_code(sync_client["code"])
-                except ValueError:
-                    table_name = None
+            if job_exists:
+                if has_client_key:
+                    cur.execute(
+                        """
+                        UPDATE ocr_jobs
+                           SET result_json = %s,
+                               fused_text  = %s,
+                               client_id   = %s,
+                               updated_at  = %s
+                         WHERE job_id = %s
+                        """,
+                        (result_json, fused_text, new_client_id, datetime.utcnow(), job_id),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE ocr_jobs
+                           SET result_json = %s,
+                               fused_text  = %s,
+                               updated_at  = %s
+                         WHERE job_id = %s
+                        """,
+                        (result_json, fused_text, datetime.utcnow(), job_id),
+                    )
+            if sync_order_items:
+                sync_client = None
+                if isinstance(client_obj, dict) and client_obj.get("id") and client_obj.get("code"):
+                    sync_client = _client_public_dict(client_obj)
+                if sync_client is None and new_client_id:
+                    sync_client = _client_public_dict(get_client_by_id(int(new_client_id)))
+                elif sync_client is None and not has_client_key and job_exists:
+                    cur.execute("SELECT client_id FROM ocr_jobs WHERE job_id = %s", (job_id,))
+                    row = cur.fetchone()
+                    cid = row[0] if row else None
+                    if cid:
+                        sync_client = _client_public_dict(get_client_by_id(int(cid)))
+                saved_rows = _sync_order_items(cur, job_id, sync_client, result)
+                if sync_client and sync_client.get("code"):
+                    try:
+                        table_name = order_items_mod.table_name_for_code(sync_client["code"])
+                    except ValueError:
+                        table_name = None
             cur.close()
         return {
-            "ok": True,
+            "ok": bool(job_exists or saved_rows > 0),
             "order_items_saved": int(saved_rows or 0),
             "order_items_table": table_name,
         }
@@ -2486,17 +2489,10 @@ def _ensure_and_backfill_order_item_tables(cur) -> None:
     hai_stats = order_items_mod.migrate_haibukiya_layout_tables(
         cur, normalized, ORDER_ITEMS_SEED_CODES
     )
-    filled = order_items_mod.backfill_order_items(
-        cur,
-        seed_codes=ORDER_ITEMS_SEED_CODES,
-        clients=normalized,
-        only_if_empty=True,
-    )
     if tables:
         logger.info(
-            "order_items tables ready (%d): backfilled %d row(s); haibukiya_layout=%s",
+            "order_items tables ready (%d); haibukiya_layout=%s",
             len(tables),
-            filled,
             hai_stats,
         )
 

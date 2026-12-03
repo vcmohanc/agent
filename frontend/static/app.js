@@ -5540,7 +5540,7 @@ async function openOrderPreview(jobId, filename, opts = {}) {
         const r = await dbFetch('/api/ocr/result/' + encodeURIComponent(_xlsJobId), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ result: _xlsResult }),
+          body: JSON.stringify({ result: _xlsResult, sync_order_items: true }),
         });
         if (!r || !r.ok) {
           const err = r ? await r.json().catch(() => ({})) : {};

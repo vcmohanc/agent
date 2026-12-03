@@ -79,6 +79,27 @@ def test_ensure_tables_and_sync_roundtrip():
     assert saved["job_id"]
     saved_id = saved["job_id"]
 
+    # Before clicking 保存 (sync_order_items=True), order_items must remain empty
+    with db._get_connection() as con:
+        cur = con.cursor(dictionary=True)
+        table = oi.table_name_for_code("greenwald")
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM `{table}` WHERE job_id = %s",
+            (saved_id,),
+        )
+        assert cur.fetchone()["c"] == 0, "save_extracted_job must not populate 発注送信 before 保存"
+        cur.close()
+
+    # Non-save result update (sync_order_items=False) must also not populate order_items
+    upd_no_sync = db.update_job_result(saved_id, result, sync_order_items=False)
+    assert upd_no_sync["ok"] is True
+    assert upd_no_sync["order_items_saved"] == 0
+
+    # Explicit 保存 (sync_order_items=True) populates order_items_<client> for 発注送信
+    upd_sync = db.update_job_result(saved_id, result, sync_order_items=True)
+    assert upd_sync["ok"] is True
+    assert upd_sync["order_items_saved"] == 1
+
     with db._get_connection() as con:
         cur = con.cursor(dictionary=True)
         table = oi.table_name_for_code("greenwald")

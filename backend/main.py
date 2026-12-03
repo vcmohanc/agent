@@ -1042,6 +1042,7 @@ async def job_result(job_id: str = FPath(..., pattern=JOB_ID_REGEX, max_length=6
 
 class UpdateResultRequest(BaseModel):
     result: dict
+    sync_order_items: bool = False
 
 
 @app.put("/api/ocr/result/{job_id}", dependencies=[Depends(_require_api_key)])
@@ -1060,7 +1061,11 @@ async def update_job_result(
 
     updated_info: dict = {"ok": False, "order_items_saved": 0, "order_items_table": None}
     if db.is_connected():
-        updated_info = db.update_job_result(job_id, payload.result) or updated_info
+        updated_info = db.update_job_result(
+            job_id,
+            payload.result,
+            sync_order_items=payload.sync_order_items,
+        ) or updated_info
 
     if not in_memory and not updated_info.get("ok"):
         raise HTTPException(status_code=404, detail="Job not found")
