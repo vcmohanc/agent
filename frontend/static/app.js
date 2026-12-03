@@ -349,6 +349,20 @@ document.getElementById('sendBulkClearBtn')?.addEventListener('click', () => {
   _sendSelectedJobs.clear();
   renderSendSheet();
 });
+function clearSendDisplay(message = '送信が完了しました。表示データをクリアしました。') {
+  _sendSelectedJobs.clear();
+  _sendItems = [];
+  _sendColumns = [];
+  _renderSendHeader();
+  const tbody = document.getElementById('sendSheetBody');
+  const countEl = document.getElementById('sendRowCount');
+  if (tbody) {
+    tbody.innerHTML = `<tr><td colspan="${_sendColSpan()}" class="sheet-empty">${esc(message)}</td></tr>`;
+  }
+  if (countEl) countEl.textContent = '0 件';
+  updateSendBulkUI();
+}
+
 document.getElementById('sendOrderBtn')?.addEventListener('click', async () => {
   const sel = document.getElementById('sendClientFilter');
   const code = sel?.value || '';
@@ -395,8 +409,16 @@ document.getElementById('sendOrderBtn')?.addEventListener('click', async () => {
       a.click();
       URL.revokeObjectURL(url);
     }
-    _sendSelectedJobs.clear();
-    await refreshSendView();
+    clearSendDisplay();
+    // Refresh client dropdown counts quietly without re-displaying rows
+    try {
+      const countsRes = await dbFetch('/api/db/order-items/counts');
+      if (countsRes.ok) {
+        _sendCounts = await countsRes.json();
+        const status = document.getElementById('sendStatusFilter')?.value || 'pending';
+        _renderSendClientOptions(code, status);
+      }
+    } catch {}
   } catch (e) {
     showToast('送信失敗: ' + e.message, true);
   } finally {
